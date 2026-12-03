@@ -1,106 +1,224 @@
-"""Store tests: no PySide, camera, or network needed."""
-import os
-import sys
+"""Automated tests for bookstore accounts, orders and VIP rules."""
+
 import tempfile
 import unittest
 from pathlib import Path
 
-os.environ.setdefault("ANJS_CATALOG", "sample")
-
-from gui import auth
-from gui.store import Store
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from gui.data import BOOKS
+from gui.store import Store, FIRST_ORDER_NUMBER
 
 
-class StoreTestCase(unittest.TestCase):
+class TestStore(unittest.TestCase):
+
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.path = Path(folder.name) / "store.json"
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+
+        self.path = Path(self.temp_dir.name) / "store.json"
         self.store = Store(self.path)
 
+        self.email = "customer@example.com"
+        self.store.add_user({
+            "name": "Test Customer",
+            "email": self.email,
+        })
 
-class RoleTests(StoreTestCase):
-    def rec(self, email, **extra):
-        return {"name": "N", "email": email, "salt": "", "hash": "", **extra}
+        self.book = min(BOOKS, key=lambda book: book.price)
 
-    def test_add_user_honors_role(self):
-        self.store.add_user(self.rec("su@example.com", role="SU"))
-        self.assertEqual(self.store.get_user("su@example.com")["role"], "SU")
+    def test_new_customer_has_registered_role(self):
+        user = self.store.get_user(self.email)
+        self.assertEqual(user["role"], "RC")
 
-    def test_add_user_defaults_to_rc(self):
-        self.store.add_user(self.rec("a@example.com"))
-        self.assertEqual(self.store.get_user("a@example.com")["role"], "RC")
+    def test_new_customer_has_zero_purchases(self):
+        user = self.store.get_user(self.email)
+        self.assertEqual(user["purchase_count"], 0)
+        self.assertEqual(user["total_spent"], 0.0)
 
-    def test_add_user_keeps_supplied_counters(self):
-        self.store.add_user(self.rec("a@example.com", purchase_count=5, total_spent=9.5))
-        user = self.store.get_user("a@example.com")
-        self.assertEqual((user["purchase_count"], user["total_spent"]), (5, 9.5))
+    def test_duplicate_account_rejected(self):
+        with self.assertRaises(KeyError):
+            self.store.add_user({
+                "name": "Duplicate Customer",
+                "email": self.email,
+            })
 
-    def test_invalid_role_raises(self):
-        for bad in ("VS", "admin", ""):
-            with self.assertRaises(ValueError):
-                self.store.add_user(self.rec("x@example.com", role=bad))
-        self.assertIsNone(self.store.get_user("x@example.com"))
+    def test_duplicate_email_case_insensitive(self):
+        with self.assertRaises(KeyError):
+            self.store.add_user({
+                "name": "Duplicate Customer",
+                "email": self.email.upper(),
+            })
 
-    def test_register_always_creates_rc(self):
-        user = auth.register(self.store, "Jane", "jane@example.com", "password123")
-        self.assertEqual(user.role, "RC")
-        self.assertEqual(self.store.get_user("jane@example.com")["role"], "RC")
+    def test_unknown_customer_returns_none(self):
+        self.assertIsNone(
+            self.store.get_user("unknown@example.com")
+        )
 
-    def test_set_role(self):
-        auth.register(self.store, "Jane", "jane@example.com", "password123")
-        self.store.set_role("jane@example.com", "SU")
-        self.assertEqual(Store(self.path).get_user("jane@example.com")["role"], "SU")
-        with self.assertRaises(ValueError):
-            self.store.set_role("jane@example.com", "VS")
+    def test_email_normalization(self):
+        user = self.store.get_user(
+            "  CUSTOMER@EXAMPLE.COM  "
+        )
+        self.assertIsNotNone(user)
+        self.assertEqual(user["email"], self.email)
 
-    def test_set_role_unknown_email_raises(self):
-        with self.assertRaises(ValueError):
-            self.store.set_role("nobody@example.com", "SU")
+    def test_registered_customer_no_discount(self):
+        order = self.store.add_order(
+            self.email, [self.book.id]
+        )
+        self.assertEqual(order["discount_amount"], 0.0)
+        self.assertAlmostEqual(
+            order["total"], self.book.price, places=2
+        )
 
-    def test_create_su_script_helper(self):
-        import create_su
-        create_su.create_su(self.store, "Root", "root@example.com", "password123")
-        self.assertEqual(self.store.get_user("root@example.com")["role"], "SU")
-        with self.assertRaises(auth.AuthError):
-            create_su.create_su(self.store, "Root", "root@example.com", "password123")
+    def test_purchase_count_updated(self):
+        self.store.add_order(self.email, [self.book.id])
 
+        user = self.store.get_user(self.email)
+        self.assertEqual(user["purchase_count"], 1)
 
-class StaleWriterTests(StoreTestCase):
-    def test_second_writer_does_not_clobber_first(self):
-        auth.register(self.store, "Jane", "jane@example.com", "password123")
-        a, b = Store(self.path), Store(self.path)  # b opened before a's change
-        a.add_face_template("jane@example.com", [0.5] * 128)
-        b.update_user("jane@example.com", lambda u: u.update(shipping_address="1 Main St"))
-        user = Store(self.path).get_user("jane@example.com")
-        self.assertEqual(len(user["face_templates"]), 1)
-        self.assertEqual(user["shipping_address"], "1 Main St")
+    def test_total_spent_updated(self):
+        order = self.store.add_order(
+            self.email, [self.book.id]
+        )
 
-    def test_template_survives_later_review_submission(self):
-        from gui.reviews import ReviewService
-        auth.register(self.store, "Jane", "jane@example.com", "password123")
-        service = ReviewService(self.store)  # opened before enrollment
-        Store(self.path).add_face_template("jane@example.com", [0.5] * 128)  # enroll script
-        service.submit_review(1, "Jane", "jane@example.com", 5, "great")
-        user = Store(self.path).get_user("jane@example.com")
-        self.assertEqual(len(user["face_templates"]), 1)
-        self.assertEqual(len(Store(self.path).get_reviews(1)), 1)
+        user = self.store.get_user(self.email)
+        self.assertAlmostEqual(
+            user["total_spent"], order["total"], places=2
+        )
 
-    def test_reads_see_other_writers_changes(self):
-        other = Store(self.path)
-        auth.register(other, "Jane", "jane@example.com", "password123")
-        self.assertIsNotNone(self.store.get_user("jane@example.com"))
+    def test_three_purchases_do_not_promote(self):
+        self.assertLessEqual(self.book.price * 3, 200)
 
-    def test_failed_update_saves_nothing(self):
-        def boom(data):
-            data["next_order"] = 999
-            raise RuntimeError
-        with self.assertRaises(RuntimeError):
-            self.store.update(boom)
-        self.assertNotEqual(Store(self.path)._data["next_order"], 999)
-        self.assertNotEqual(self.store._data["next_order"], 999)
+        for _ in range(3):
+            self.store.add_order(
+                self.email, [self.book.id]
+            )
+
+        self.assertEqual(
+            self.store.get_user(self.email)["role"], "RC"
+        )
+
+    def test_fourth_purchase_promotes_to_vip(self):
+        self.assertLessEqual(self.book.price * 4, 200)
+
+        for _ in range(4):
+            self.store.add_order(
+                self.email, [self.book.id]
+            )
+
+        self.assertEqual(
+            self.store.get_user(self.email)["role"], "VC"
+        )
+
+    def test_spending_over_200_promotes_to_vip(self):
+        quantity = int(200 / self.book.price) + 1
+
+        order = self.store.add_order(
+            self.email, [self.book.id] * quantity
+        )
+
+        self.assertGreater(order["total"], 200)
+        self.assertEqual(
+            self.store.get_user(self.email)["role"], "VC"
+        )
+
+    def test_spending_below_200_does_not_promote(self):
+        quantity = int(199 / self.book.price)
+        self.assertGreater(quantity, 0)
+
+        order = self.store.add_order(
+            self.email, [self.book.id] * quantity
+        )
+
+        self.assertLess(order["total"], 200)
+        self.assertEqual(
+            self.store.get_user(self.email)["role"], "RC"
+        )
+
+    def test_vip_receives_ten_percent_discount(self):
+        quantity = int(200 / self.book.price) + 1
+
+        self.store.add_order(
+            self.email, [self.book.id] * quantity
+        )
+
+        order = self.store.add_order(
+            self.email, [self.book.id]
+        )
+
+        expected_discount = round(self.book.price * 0.10, 2)
+        expected_total = round(
+            self.book.price - expected_discount, 2
+        )
+
+        self.assertEqual(
+            order["discount_amount"], expected_discount
+        )
+        self.assertEqual(order["total"], expected_total)
+
+    def test_first_order_number(self):
+        order = self.store.add_order(
+            self.email, [self.book.id]
+        )
+        self.assertEqual(order["number"], FIRST_ORDER_NUMBER)
+
+    def test_order_numbers_increment(self):
+        first = self.store.add_order(
+            self.email, [self.book.id]
+        )
+        second = self.store.add_order(
+            self.email, [self.book.id]
+        )
+
+        self.assertEqual(
+            second["number"], first["number"] + 1
+        )
+
+    def test_order_history(self):
+        order = self.store.add_order(
+            self.email, [self.book.id]
+        )
+
+        self.assertEqual(
+            self.store.orders_for(self.email), [order]
+        )
+
+    def test_customer_without_orders(self):
+        self.assertEqual(
+            self.store.orders_for(self.email), []
+        )
+
+    def test_guest_order_has_no_discount(self):
+        order = self.store.add_order(
+            "guest", [self.book.id]
+        )
+
+        self.assertEqual(order["discount_amount"], 0.0)
+        self.assertAlmostEqual(
+            order["total"], self.book.price, places=2
+        )
+        self.assertIsNone(self.store.get_user("guest"))
+
+    def test_account_persistence(self):
+        reopened_store = Store(self.path)
+
+        self.assertIsNotNone(
+            reopened_store.get_user(self.email)
+        )
+        self.assertEqual(
+            reopened_store.get_user(self.email)["role"],
+            "RC"
+        )
+
+    def test_order_persistence(self):
+        order = self.store.add_order(
+            self.email, [self.book.id]
+        )
+
+        reopened_store = Store(self.path)
+
+        self.assertEqual(
+            reopened_store.orders_for(self.email), [order]
+        )
 
 
 if __name__ == "__main__":

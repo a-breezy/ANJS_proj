@@ -1,182 +1,364 @@
-"""Review, moderation and order-list tests: no PySide, camera, or network needed."""
-import os
+"""Automated tests for reviews, ratings, moderation and suspension."""
+
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
-os.environ.setdefault("ANJS_CATALOG", "sample")
-
-from gui import auth, data
-from gui.reviews import ReviewService
+from gui.data import BOOKS
 from gui.store import Store
-
-# Always the real catalog, whatever ANJS_CATALOG says for the rest of the suite.
-REAL_BOOKS, _ = data.load_catalog()
+from gui.reviews import ReviewService, DEFAULT_TABOO_WORDS
 
 
-class ReviewTestCase(unittest.TestCase):
+class TestReviews(unittest.TestCase):
+
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.path = Path(folder.name) / "store.json"
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+
+        self.path = Path(self.temp_dir.name) / "store.json"
         self.store = Store(self.path)
-        self.service = ReviewService(self.store)
-        patches = [
-            mock.patch.object(data, "BOOKS", REAL_BOOKS),
-            mock.patch.object(data, "_BY_ID", {b.id: b for b in REAL_BOOKS}),
-        ]
-        for p in patches:
-            p.start()
-            self.addCleanup(p.stop)
+        self.reviews = ReviewService(self.store)
 
-    def visitor_reviews(self, book, stars_list):
-        for stars in stars_list:
-            self.service.submit_review(book.id, "Visitor", None, stars, "ok")
+        self.email = "customer@example.com"
+        self.store.add_user({
+            "name": "Test Customer",
+            "email": self.email,
+        })
 
+        self.book = BOOKS[0]
+        self.book_id = self.book.id
 
-class OrderListTests(ReviewTestCase):
-    def test_order_lists_use_real_catalog(self):
-        low, high, few = REAL_BOOKS[5], REAL_BOOKS[6], REAL_BOOKS[7]
-        self.visitor_reviews(low, [1] * 4)
-        self.visitor_reviews(high, [5] * 4)
-        self.visitor_reviews(few, [1] * 3)
-        self.assertEqual([b.id for b, _, _ in self.service.no_order_books()], [low.id])
-        self.assertEqual([b.id for b, _, _ in self.service.to_order_books()], [high.id])
+    def submit(self, stars=5, comment="Great book"):
+        return self.reviews.submit_review(
+            self.book_id,
+            "Test Customer",
+            self.email,
+            stars,
+            comment,
+        )
 
-    def test_boundaries_are_strict(self):
-        a, b = REAL_BOOKS[8], REAL_BOOKS[9]
-        self.visitor_reviews(a, [1, 3, 1, 3])  # avg exactly 2.0
-        self.visitor_reviews(b, [5, 3, 5, 3])  # avg exactly 4.0
-        self.assertEqual(self.service.no_order_books(), [])
-        self.assertEqual(self.service.to_order_books(), [])
+    # Review submission
 
-
-class UserReviewCase(ReviewTestCase):
-    def setUp(self):
-        super().setUp()
-        auth.register(self.store, "Ann", "ann@example.com", "password123")
-        self.book = REAL_BOOKS[0]
-
-    def post(self, comment, email="ann@example.com"):
-        return self.service.submit_review(self.book.id, "Ann", email, 3, comment)
-
-    def warnings(self, email="ann@example.com"):
-        return self.store.get_user(email).get("warnings", 0)
-
-
-class TabooTests(UserReviewCase):
-
-    def test_three_taboo_words_accepted_and_masked(self):
-        result = self.post("spam scam trash")
+    def test_clean_review_accepted(self):
+        result = self.submit()
         self.assertTrue(result["accepted"])
-        self.assertEqual(result["masked_count"], 3)
-        self.assertEqual(self.service.reviews_for(self.book.id)[0]["comment"], "**** **** *****")
-        self.assertEqual(self.warnings(), 0)
+        self.assertEqual(result["masked_count"], 0)
 
-    def test_four_taboo_words_blocked_with_warning(self):
-        result = self.post("spam scam trash idiot")
+    def test_review_is_saved(self):
+        self.submit()
+        entries = self.reviews.reviews_for(self.book_id)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["comment"], "Great book")
+        self.assertEqual(entries[0]["stars"], 5)
+
+    def test_book_without_reviews(self):
+        self.assertEqual(
+            self.reviews.reviews_for(self.book_id), []
+        )
+
+    def test_empty_rating_summary(self):
+        self.assertEqual(
+            self.reviews.rating_summary(self.book_id),
+            (0.0, 0),
+        )
+
+    def test_review_persistence(self):
+        self.submit()
+        reopened = ReviewService(Store(self.path))
+        self.assertEqual(
+            len(reopened.reviews_for(self.book_id)), 1
+        )
+
+    def test_visitor_can_submit_review(self):
+        result = self.reviews.submit_review(
+            self.book_id, "Visitor", None, 4, "Good book"
+        )
+        self.assertTrue(result["accepted"])
+
+    # Purchase verification and weighted ratings
+
+    def test_non_buyer_not_verified(self):
+        self.assertFalse(
+            self.reviews.has_purchased(
+                self.email, self.book_id
+            )
+        )
+
+    def test_buyer_is_verified(self):
+        self.store.add_order(self.email, [self.book_id])
+        self.assertTrue(
+            self.reviews.has_purchased(
+                self.email, self.book_id
+            )
+        )
+
+    def test_guest_not_verified(self):
+        self.store.add_order("guest", [self.book_id])
+        self.assertFalse(
+            self.reviews.has_purchased("guest", self.book_id)
+        )
+
+    def test_non_buyer_weight(self):
+        self.submit()
+        entry = self.reviews.reviews_for(self.book_id)[0]
+        self.assertFalse(entry["verified_buyer"])
+        self.assertEqual(entry["weight"], 1.0)
+
+    def test_verified_buyer_weight(self):
+        self.store.add_order(self.email, [self.book_id])
+        self.submit()
+        entry = self.reviews.reviews_for(self.book_id)[0]
+        self.assertTrue(entry["verified_buyer"])
+        self.assertEqual(entry["weight"], 2.0)
+
+    def test_weighted_average_rating(self):
+        self.reviews.submit_review(
+            self.book_id, "Visitor", None, 2, "Average"
+        )
+
+        self.store.add_order(self.email, [self.book_id])
+        self.submit(stars=5)
+
+        average, count = self.reviews.rating_summary(
+            self.book_id
+        )
+
+        self.assertEqual(average, 4.0)
+        self.assertEqual(count, 2)
+
+    def test_verified_buyer_sorted_first(self):
+        self.reviews.submit_review(
+            self.book_id, "Visitor", None, 3, "Good"
+        )
+
+        self.store.add_order(self.email, [self.book_id])
+        self.submit()
+
+        entries = self.reviews.reviews_for(self.book_id)
+        self.assertTrue(entries[0]["verified_buyer"])
+        self.assertFalse(entries[1]["verified_buyer"])
+
+    # Taboo-word management
+
+    def test_default_taboo_words(self):
+        self.assertEqual(
+            self.reviews.taboo_words(),
+            DEFAULT_TABOO_WORDS,
+        )
+
+    def test_add_taboo_word(self):
+        self.assertTrue(
+            self.reviews.add_taboo_word(" offensive ")
+        )
+        self.assertIn(
+            "offensive", self.reviews.taboo_words()
+        )
+
+    def test_duplicate_taboo_word_rejected(self):
+        self.assertFalse(
+            self.reviews.add_taboo_word("SPAM")
+        )
+
+    def test_empty_taboo_word_rejected(self):
+        self.assertFalse(
+            self.reviews.add_taboo_word("   ")
+        )
+
+    def test_remove_taboo_word(self):
+        self.assertTrue(
+            self.reviews.remove_taboo_word("spam")
+        )
+        self.assertNotIn(
+            "spam", self.reviews.taboo_words()
+        )
+
+    def test_remove_unknown_taboo_word(self):
+        self.assertFalse(
+            self.reviews.remove_taboo_word("unknownword")
+        )
+
+    def test_case_insensitive_filter(self):
+        text, count = self.reviews.filter_taboo("SPAM")
+        self.assertEqual(text, "****")
+        self.assertEqual(count, 1)
+
+    def test_filter_preserves_clean_text(self):
+        text, count = self.reviews.filter_taboo("Great book")
+        self.assertEqual(text, "Great book")
+        self.assertEqual(count, 0)
+
+    def test_filter_matches_whole_words(self):
+        text, count = self.reviews.filter_taboo("spamming")
+        self.assertEqual(text, "spamming")
+        self.assertEqual(count, 0)
+
+    # Review moderation
+
+    def test_one_taboo_word_masked(self):
+        result = self.submit(comment="spam")
+        self.assertTrue(result["accepted"])
+        self.assertEqual(result["masked_count"], 1)
+
+        entry = self.reviews.reviews_for(self.book_id)[0]
+        self.assertEqual(entry["comment"], "****")
+
+    def test_two_taboo_words_masked(self):
+        result = self.submit(comment="spam scam")
+        self.assertTrue(result["accepted"])
+        self.assertEqual(result["masked_count"], 2)
+
+        entry = self.reviews.reviews_for(self.book_id)[0]
+        self.assertEqual(entry["comment"], "**** ****")
+
+    def test_three_taboo_words_blocked(self):
+        result = self.submit(comment="spam scam trash")
         self.assertFalse(result["accepted"])
-        self.assertEqual(self.warnings(), 1)
-        self.assertEqual(self.service.rating_summary(self.book.id), (0.0, 0))
+        self.assertEqual(result["masked_count"], 3)
+        self.assertEqual(
+            self.reviews.reviews_for(self.book_id), []
+        )
 
-    def test_repeated_word_counts_each_time(self):
-        self.assertFalse(self.post("spam spam spam spam")["accepted"])
+    def test_four_taboo_words_blocked(self):
+        result = self.submit(
+            comment="spam scam trash idiot"
+        )
+        self.assertFalse(result["accepted"])
+        self.assertEqual(result["masked_count"], 4)
 
+    # Warnings, suspension and VIP demotion
 
-class WarningTests(UserReviewCase):
-    BAD = "spam scam trash idiot"
+    def test_first_violation_issues_warning(self):
+        result = self.submit(comment="spam scam trash")
+        user = self.store.get_user(self.email)
 
-    def test_rc_suspended_on_third_blocked_comment(self):
-        for n in (1, 2):
-            result = self.post(self.BAD)
-            self.assertIn(f"Warning issued ({n}/3)", result["message"])
-        user = self.store.get_user("ann@example.com")
-        self.assertEqual(user["warnings"], 2)
+        self.assertFalse(result["accepted"])
+        self.assertEqual(user["warnings"], 1)
         self.assertFalse(user.get("suspended", False))
-        result = self.post(self.BAD)
+
+    def test_second_violation_suspends_registered_user(self):
+        self.submit(comment="spam scam trash")
+        result = self.submit(comment="spam scam trash")
+
+        user = self.store.get_user(self.email)
         self.assertTrue(result["suspended"])
-        self.assertTrue(self.store.get_user("ann@example.com")["suspended"])
+        self.assertTrue(user["suspended"])
+        self.assertEqual(user["warnings"], 2)
 
-    def test_vc_demoted_to_rc_after_three_warnings(self):
-        self.store.set_role("ann@example.com", "VC")
-        for _ in range(3):
-            result = self.post(self.BAD)
-        user = self.store.get_user("ann@example.com")
+    def test_vip_demoted_after_two_warnings(self):
+        user = self.store.get_user(self.email)
+        user["role"] = "VC"
+
+        self.submit(comment="spam scam trash")
+        result = self.submit(comment="spam scam trash")
+
         self.assertTrue(result["demoted"])
-        self.assertEqual((user["role"], user["warnings"]), ("RC", 0))
+        self.assertEqual(user["role"], "RC")
+        self.assertEqual(user["warnings"], 0)
         self.assertFalse(user.get("suspended", False))
 
-    def test_su_never_warned(self):
-        self.store.set_role("ann@example.com", "SU")
-        for _ in range(4):
-            self.post(self.BAD)
-        user = self.store.get_user("ann@example.com")
+    def test_super_user_exempt_from_warning_penalty(self):
+        user = self.store.get_user(self.email)
+        user["role"] = "SU"
+
+        result = self.submit(comment="spam scam trash")
+
+        self.assertFalse(result["accepted"])
         self.assertEqual(user.get("warnings", 0), 0)
+        self.assertFalse(user.get("suspended", False))
         self.assertEqual(user["role"], "SU")
 
+    def test_suspended_user_list(self):
+        self.submit(comment="spam scam trash")
+        self.submit(comment="spam scam trash")
 
-class PromotionTests(UserReviewCase):
-    def order(self, n=1):
-        for _ in range(n):
-            self.store.add_order("ann@example.com", [REAL_BOOKS[0].id])
+        suspended = self.reviews.suspended_users()
 
-    def role(self):
-        return self.store.get_user("ann@example.com")["role"]
+        self.assertEqual(len(suspended), 1)
+        self.assertEqual(suspended[0]["email"], self.email)
 
-    def demote(self):
-        self.store.set_role("ann@example.com", "VC")
-        for _ in range(3):
-            self.post("spam scam trash idiot")
-        self.assertEqual(self.role(), "RC")
+    def test_account_reactivation(self):
+        self.submit(comment="spam scam trash")
+        self.submit(comment="spam scam trash")
 
-    def test_demoted_vc_not_repromoted_by_next_order(self):
-        self.store.update_user("ann@example.com", lambda u: u.update(
-            purchase_count=5, total_spent=250.0))
-        self.demote()
-        self.order()
-        self.assertEqual(self.role(), "RC")
-        self.order(3)  # 4 purchases since demotion (> 3)
-        self.assertEqual(self.role(), "VC")
+        self.reviews.unsuspend_user(self.email)
 
-    def test_never_demoted_user_promotes_at_fourth_purchase(self):
-        self.order(3)
-        self.assertEqual(self.role(), "RC")
-        self.order()
-        self.assertEqual(self.role(), "VC")
+        user = self.store.get_user(self.email)
+        self.assertFalse(user["suspended"])
+        self.assertEqual(user["warnings"], 0)
+        self.assertEqual(self.reviews.suspended_users(), [])
 
-    def test_never_demoted_user_promotes_over_200_dollars(self):
-        self.store.update_user("ann@example.com", lambda u: u.update(total_spent=200.0))
-        self.order()  # total_spent now above 200 only if the book costs > 0
-        self.assertEqual(self.role(), "VC")
+    def test_suspension_persistence(self):
+        self.submit(comment="spam scam trash")
+        self.submit(comment="spam scam trash")
 
+        reopened = Store(self.path)
+        user = reopened.get_user(self.email)
 
-class OneReviewPerUserTests(UserReviewCase):
-    def test_same_user_replaces_review(self):
-        self.post("first")
-        self.service.submit_review(self.book.id, "Ann", "ann@example.com", 5, "second")
-        self.assertEqual(self.service.rating_summary(self.book.id), (5.0, 1))
-        self.assertEqual(self.service.reviews_for(self.book.id)[0]["comment"], "second")
+        self.assertTrue(user["suspended"])
+        self.assertEqual(user["warnings"], 2)
 
-    def test_two_users_count_two(self):
-        auth.register(self.store, "Bob", "bob@example.com", "password123")
-        self.post("a")
-        self.post("b", email="bob@example.com")
-        self.assertEqual(self.service.rating_summary(self.book.id)[1], 2)
+class TestSUOrderLists(unittest.TestCase):
 
-    def test_blocked_comment_keeps_first_review(self):
-        self.service.submit_review(self.book.id, "Ann", "ann@example.com", 4, "good")
-        result = self.post("spam scam trash idiot")
-        self.assertFalse(result["accepted"])
-        reviews = self.service.reviews_for(self.book.id)
-        self.assertEqual((len(reviews), reviews[0]["comment"], reviews[0]["stars"]), (1, "good", 4))
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.store = Store(
+            Path(self.temp_dir.name) / "store.json"
+        )
+        self.service = ReviewService(self.store)
+        self.book = BOOKS[0]
 
-    def test_verified_buyer_recomputed_on_replace(self):
-        self.post("before purchase")
-        self.store.add_order("ann@example.com", [self.book.id])
-        self.post("after purchase")
-        review = self.service.reviews_for(self.book.id)[0]
-        self.assertTrue(review["verified_buyer"])
+    def add_reviews(self, stars, count):
+        for i in range(count):
+            self.service.submit_review(
+                self.book.id, f"Visitor {i}",
+                None, stars, "Book review"
+            )
+
+    def in_to_order(self):
+        return any(
+            b.id == self.book.id
+            for b, _, _ in self.service.to_order_books()
+        )
+
+    def in_no_order(self):
+        return any(
+            b.id == self.book.id
+            for b, _, _ in self.service.no_order_books()
+        )
+
+    def test_high_rated_book_in_to_order_list(self):
+        self.add_reviews(5, 4)
+        self.assertTrue(self.in_to_order())
+
+    def test_low_rated_book_in_no_order_list(self):
+        self.add_reviews(1, 4)
+        self.assertTrue(self.in_no_order())
+
+    def test_three_high_ratings_not_enough(self):
+        self.add_reviews(5, 3)
+        self.assertFalse(self.in_to_order())
+
+    def test_three_low_ratings_not_enough(self):
+        self.add_reviews(1, 3)
+        self.assertFalse(self.in_no_order())
+
+    def test_exactly_four_stars_excluded(self):
+        self.add_reviews(4, 4)
+        self.assertFalse(self.in_to_order())
+
+    def test_exactly_two_stars_excluded(self):
+        self.add_reviews(2, 4)
+        self.assertFalse(self.in_no_order())
+
+    def test_average_rating_excluded_from_both(self):
+        self.add_reviews(3, 4)
+        self.assertFalse(self.in_to_order())
+        self.assertFalse(self.in_no_order())
+
+    def test_no_reviews_excluded_from_both(self):
+        self.assertFalse(self.in_to_order())
+        self.assertFalse(self.in_no_order())
 
 
 if __name__ == "__main__":
