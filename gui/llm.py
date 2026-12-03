@@ -193,7 +193,7 @@ def system_prompt(
         "",
         "Catalog:",
     ]
-    lines += [f"- {b.title} by {b.author} ({b.category}, {b.price_text})" for b in catalog]
+    lines += [f"- {b.title} by {b.author} ({b.category}, {b.price_text}) [id {b.id}]" for b in _prompt_books(catalog, purchased, query)]
     bought = (
         sorted({b.title for b in purchased})
         if role in ("RC", "VC")
@@ -241,8 +241,11 @@ def system_prompt(
             "Answer questions about available books, authors, categories, and prices.",
             "Do not provide private customer information or bookstore financial reports.",
             "Suggest creating an account for personalized recommendations and purchase history.",
+            "Visitors cannot add books to a cart; if asked, tell them to sign in first.",
         ]
 
+    if role in ("RC", "VC", "SU"):
+        lines += CART_ACTION_RULES
 
     if role in ("RC", "VC"):
         order_list = list(orders)

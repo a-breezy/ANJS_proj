@@ -256,48 +256,79 @@ class Store:
         return copy.deepcopy(self._data["orders"].get(email.strip().lower(), []))
 
     def financial_summary(self) -> dict:
+        """Bookstore-wide figures for super-users (see gui/reports.py)."""
         from .reports import financial_report
 
+        self._reload_if_changed()
         orders = [
             order
             for customer_orders in self._data["orders"].values()
             for order in customer_orders
         ]
-
         users = list(self._data["users"].values())
+        return copy.deepcopy(financial_report(orders, users))
 
-        return financial_report(orders, users)
+    def add_order(self, email: str, book_ids: list[int], checkout: dict | None = None) -> dict:
+        """Place an order. ``checkout`` (optional) holds ``shipping_address``,
+        ``billing_address`` and ``payment_card`` (a clean_card summary); the
+        billing ZIP then sets the sales tax. The full card number is never
+        accepted: only the summary keys are kept."""
+        books = [b for b in map(book_by_id, book_ids) if b is not None]
+        key = email.strip().lower()
+        checkout = checkout or {}
+        card = checkout.get("payment_card")
+        if card and set(card) - CARD_SUMMARY_KEYS:
+            raise ValueError("Only a card summary may be stored (see billing.clean_card).")
 
-    def add_order(self, email: str, book_ids: list[int]) -> dict:
-        order_total = 0.0
-        for book_id in book_ids:
-            book = book_by_id(book_id)
-            if book is not None:
-                order_total += book.price
+        def place(data: dict) -> dict:
+            user = data["users"].get(key)
+            role = user["role"] if user else "RC"
+            billing = checkout.get("billing_address")
+            priced = quote(books, role, (billing or {}).get("zip", ""))
+            final_total = float(priced.taxable)  # merchandise total, before tax
 
-        user = self.get_user(email)
-        discount_rate = 0.10 if user and user["role"] == "VC" else 0.0
-        discount_amount = round(order_total * discount_rate, 2)
-        final_total = round(order_total - discount_amount, 2)
+            order = {
+                "number": data["next_order"],
+                "placed": date.today().isoformat(),
+                "status": "processing",
+                "progress": 0.15,
+                "book_ids": list(book_ids),
+                "total": final_total,
+                "discount_amount": float(priced.discount),
+            }
+            if checkout:
+                order.update({
+                    "subtotal": float(priced.subtotal),
+                    "tax_rate": float(priced.tax_rate) if priced.tax_rate is not None else None,
+                    "tax_amount": float(priced.tax_amount),
+                    "tax_note": priced.tax_note,
+                    "grand_total": float(priced.grand_total),
+                    "shipping_address": _pick(checkout.get("shipping_address"), ADDRESS_FIELDS),
+                    "billing_address": _pick(billing, ADDRESS_FIELDS),
+                    "payment_card": _pick(card, CARD_SUMMARY_KEYS),
+                })
+            data["next_order"] += 1
+            data["orders"].setdefault(key, []).append(order)
+            if user is not None:
+                user["purchase_count"] = user.get("purchase_count", 0) + 1
+                user["total_spent"] = round(user.get("total_spent", 0.0) + final_total, 2)
+                # A demoted VC must earn VIP status again: only count activity
+                # since the demotion (baseline is 0 for never-demoted users).
+                baseline = user.get("promotion_baseline", {})
+                purchases_since = user["purchase_count"] - baseline.get("purchases", 0)
+                spent_since = user["total_spent"] - baseline.get("spent", 0.0)
+                if user["role"] == "RC" and (purchases_since > 3 or spent_since > 200):
+                    user["role"] = "VC"
+            return copy.deepcopy(order)
 
-        order = {
-            "number": self._data["next_order"],
-            "placed": date.today().isoformat(),
-            "status": "processing",
-            "progress": 0.15,
-            "book_ids": list(book_ids),
-            "total": final_total,
-            "discount_amount": discount_amount,
-        }
-        self._data["next_order"] += 1
-        self._data["orders"].setdefault(email.strip().lower(), []).append(order)
-        user = self.get_user(email)
-        if user is not None:
-            user["purchase_count"] = user.get("purchase_count", 0) + 1
-            user["total_spent"] = round(user.get("total_spent", 0.0) + final_total, 2)
-            if user["role"] == "RC" and (
-                user["purchase_count"] > 3 or user["total_spent"] > 200
-            ):
-                user["role"] = "VC"
-        self._save()
-        return order
+        return self.update(place)
+
+
+CARD_SUMMARY_KEYS = {"cardholder", "brand", "last4", "exp_month", "exp_year"}
+
+
+def _pick(source: dict | None, keys) -> dict | None:
+    """A copy of ``source`` with only ``keys`` (None stays None)."""
+    if not source:
+        return None
+    return {k: source[k] for k in source if k in keys}
