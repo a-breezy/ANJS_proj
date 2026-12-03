@@ -6,7 +6,8 @@ from collections import Counter
 from .data import book_by_id
 
 
-def financial_report(orders: list[dict], users: list[dict]) -> dict:
+def financial_report(orders: list[dict], users: list[dict], guest_orders: int = 0) -> dict:
+    """``orders`` holds every order, guest ones included; ``guest_orders`` is how many of them were guest orders."""
     orders_by_day = Counter()
     book_sales = Counter()
 
@@ -26,6 +27,7 @@ def financial_report(orders: list[dict], users: list[dict]) -> dict:
 
     return {
         "total_orders": len(orders),
+        "guest_orders": guest_orders,
         "total_sales": round(
             sum(o.get("total", 0.0) for o in orders), 2
         ),

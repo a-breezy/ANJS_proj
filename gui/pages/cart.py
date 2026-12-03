@@ -60,7 +60,7 @@ class CartPage(Page):
         self.steps.setCurrentIndex(0)
 
     def _checkout(self) -> None:
-        if self.session.cart and self.session.user is not None and not self.session.user.is_visitor:
+        if self.session.cart:
             self.details.reset()
             self.confirm.reset()
             self.steps.setCurrentIndex(1)

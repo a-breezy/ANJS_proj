@@ -85,7 +85,7 @@ class HomePage(Page):
         self.banner.setFixedHeight(66)
         banner_row = QHBoxLayout(self.banner)
         banner_row.setContentsMargins(18, 0, 14, 0)
-        banner_text = make_label("Browse freely. Sign in to buy and save books.", "onhighlight", wrap=True)
+        banner_text = make_label("Buy as a guest, or sign in to track orders and save details.", "onhighlight", wrap=True)
         banner_row.addWidget(banner_text, 1)
         banner_row.addSpacing(8)
         banner_btn = make_button("Sign in", "dark", height=40)
@@ -183,10 +183,9 @@ class HomePage(Page):
     def _make_card(self, book: data.Book):
         if self.session.signed_in:
             card = UserBookCard(book)
-            card.add_requested.connect(self.session.add_to_cart)
         else:
             card = GuestBookCard(book)
-            card.sign_in_requested.connect(self.sign_in_requested)
+        card.add_requested.connect(self.session.add_to_cart)
         card.open_requested.connect(self.book_requested)
         card.reviews_requested.connect(self._open_reviews)
         return card

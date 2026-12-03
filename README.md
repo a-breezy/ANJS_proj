@@ -99,7 +99,7 @@ python -m gui --theme mint     # start in the light mint theme
 
 ### 5. Tour
 
-1. **Browse and search as a guest.** The home page shows search, categories and bestsellers. Click a book to see its description, price and rating. Guests see *Sign in to buy* instead of *Add to cart*, and the cart, Orders and Account tabs ask you to sign in.
+1. **Browse and search as a guest.** The home page shows search, categories and bestsellers. Click a book to see its description, price and rating. Guests can add books to the cart and check out without an account: enter a contact email, shipping and billing addresses and a card each time (nothing is saved, and guests pay full price with no VIP discount). Guest orders are not tied to any account, so the Orders and Account tabs still ask you to sign in. Your cart is kept if you sign in or sign up.
 2. **Sign up.** Choose *Sign in > Create an account*, enter a name, an email and a password of at least 8 characters. Every new account is a Registered Customer (RC), and you are signed in straight away.
 3. **Sign in.** Use the **Password** tab with your email and password, or the **Face** tab for Face ID. Face ID needs model files, a webcam and a one-time enrollment: follow [FACE_ID_SETUP.md](FACE_ID_SETUP.md) (it enrolls with `python scripts/enroll_face.py`). A suspended account cannot sign in.
 4. **Add to cart and check out.** Use *Add to cart* on a book card or book page (or ask the AI to add one), open the **Cart** tab and press *Checkout*.
@@ -127,7 +127,7 @@ python -m gui --theme mint     # start in the light mint theme
 
 | Role | Who | What they can do |
 | --- | --- | --- |
-| Visitor (guest) | Not signed in | Browse and search. |
+| Visitor (guest) | Not signed in | Browse, search, and buy as a guest (no order history). |
 | **RC** (Registered Customer) | Everyone who signs up | Buy, order history, review books, Ask tab. |
 | **VC** (VIP Customer) | An RC who has made **more than 3 purchases** or spent **more than $200** | Everything an RC can, plus **10% off** every order. Promotion happens automatically at checkout. |
 | **SU** (Super-User) | Created from the command line | Everything above, plus the moderation tools below and the financial summary in the Ask tab. |

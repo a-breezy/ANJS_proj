@@ -262,5 +262,72 @@ class CheckoutGuiTests(unittest.TestCase):
         self.assertEqual(self.cart.step, "cart")
 
 
+class GuestCheckoutGuiTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self._tmp.name) / "store.json")
+        self.win = MainWindow(self.store)
+        self.win.show()
+        self.session = self.win.session
+        self.shell = self.win.shell
+        self.cart = self.shell.cart
+
+    def tearDown(self):
+        self.win.close()
+        self._tmp.cleanup()
+
+    def test_guest_cart_tab_reachable_members_tabs_not(self):
+        self.shell.show_tab("cart")
+        self.assertEqual(self.shell.current_tab(), "cart")
+        self.shell.show_tab("orders")
+        self.assertEqual(self.shell.current_tab(), "cart")
+
+    def test_guest_checkout_flow(self):
+        self.session.add_to_cart(SAMPLE_BOOKS[0])
+        self.shell.show_tab("cart")
+        self.cart.checkout.click()
+        self.assertEqual(self.cart.step, "details")
+        d = self.cart.details
+        self.assertFalse(d.contact_box.isHidden())
+        self.assertTrue(d.save_addresses.isHidden())
+        d.use_new.setChecked(True)
+        self.assertTrue(d.save_card.isHidden())
+        d.shipping.set_address(NYC)
+        d.card_name.setText("Jane Doe")
+        d.card_number.setText(CARD_NUMBER)
+        d.exp_month.setText("12")
+        d.exp_year.setText("2099")
+        d.cvv.setText("123")
+        # email is required and validated
+        self.assertIsNone(d.collect())
+        self.assertFalse(d.email_error.isHidden())
+        d.email.setText("not-an-email")
+        self.assertIsNone(d.collect())
+        d.email.setText("Jane@Example.com")
+        details = d.collect()
+        self.assertEqual(details["contact_email"], "jane@example.com")
+        self.assertFalse(details["save_card"] or details["save_addresses"])
+        d.continue_btn.click()
+        self.assertEqual(self.cart.step, "confirm")
+        confirm = self.cart.confirm
+        self.assertEqual(confirm.orders_btn.text(), "Continue shopping")
+        confirm.place_btn.click()
+        self.assertTrue(confirm.placed)
+        self.assertEqual(len(self.store._data["guest_orders"]), 1)
+        self.assertEqual(self.store._data["orders"], {})
+        confirm.orders_btn.click()
+        self.assertEqual(self.shell.current_tab(), "home")
+
+    def test_guest_details_validate_addresses_and_card(self):
+        self.session.add_to_cart(SAMPLE_BOOKS[0])
+        self.cart.checkout.click()
+        d = self.cart.details
+        d.email.setText("jane@example.com")
+        self.assertIsNone(d.collect())
+        self.assertFalse(d.shipping_error.isHidden())
+        self.assertFalse(d.card_error.isHidden())
+        self.assertTrue(d.email_error.isHidden())
+
+
 if __name__ == "__main__":
     unittest.main()

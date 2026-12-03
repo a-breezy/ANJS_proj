@@ -22,7 +22,6 @@ SUGGESTIONS = [
     "I loved a book about systems thinking. What next?",
     "Help me pick a textbook for discrete math",
 ]
-SIGN_IN_TO_ADD = "Sign in to add books to your cart. I can still help you choose one."
 GREETING ="Tell me what you've enjoyed lately, or what you're in the mood for, and I'll suggest a book."
 
 
@@ -171,9 +170,6 @@ class ChatPage(Page):
         # "add <title> to my cart" is done by the app itself, without asking the model.
         requests = chat_actions.explicit_add_request(text, data.BOOKS)
         if requests is not None:
-            if not self.session.signed_in:  # visitors can chat but have no cart
-                self._reply_locally(SIGN_IN_TO_ADD)
-                return
             reply, _added = chat_actions.run_requests(self.session, requests)
             self._reply_locally(reply)
             return
@@ -296,8 +292,6 @@ class ChatPage(Page):
         """
         shown = chat_actions.strip_markers(raw)
         args = chat_actions.extract_add_requests(raw)
-        if args and not self.session.signed_in:
-            return "\n\n".join(part for part in [shown, SIGN_IN_TO_ADD] if part)
         if args:
             lines, _added = chat_actions.run_model_markers(self.session, args)
             return "\n\n".join(part for part in [shown, *lines] if part)

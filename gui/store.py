@@ -53,6 +53,7 @@ class Store:
         data.setdefault("orders", {})
         data.setdefault("next_order", FIRST_ORDER_NUMBER)
         data.setdefault("reviews", {})
+        data.setdefault("guest_orders", [])
         return data
 
     def _reload_if_changed(self) -> None:
@@ -265,8 +266,9 @@ class Store:
             for customer_orders in self._data["orders"].values()
             for order in customer_orders
         ]
+        guest_orders = self._data["guest_orders"]
         users = list(self._data["users"].values())
-        return copy.deepcopy(financial_report(orders, users))
+        return copy.deepcopy(financial_report(orders + guest_orders, users, len(guest_orders)))
 
     def add_order(self, email: str, book_ids: list[int], checkout: dict | None = None) -> dict:
         """Place an order. ``checkout`` (optional) holds ``shipping_address``,
@@ -319,6 +321,44 @@ class Store:
                 spent_since = user["total_spent"] - baseline.get("spent", 0.0)
                 if user["role"] == "RC" and (purchases_since > 3 or spent_since > 200):
                     user["role"] = "VC"
+            return copy.deepcopy(order)
+
+        return self.update(place)
+
+    def add_guest_order(self, contact_email: str, book_ids: list[int], checkout: dict) -> dict:
+        """Place an order for a guest. It is stored in ``guest_orders`` with the
+        contact email and is never linked to an account, so it cannot affect
+        promotion, history or reviews. Guests pay full price (no VIP discount)."""
+        books = [b for b in map(book_by_id, book_ids) if b is not None]
+        card = checkout.get("payment_card")
+        if card and set(card) - CARD_SUMMARY_KEYS:
+            raise ValueError("Only a card summary may be stored (see billing.clean_card).")
+        billing = checkout.get("billing_address")
+        email = contact_email.strip().lower()
+
+        def place(data: dict) -> dict:
+            priced = quote(books, "VS", (billing or {}).get("zip", ""))
+            order = {
+                "number": data["next_order"],
+                "placed": date.today().isoformat(),
+                "status": "processing",
+                "progress": 0.15,
+                "book_ids": list(book_ids),
+                "total": float(priced.taxable),
+                "discount_amount": float(priced.discount),
+                "guest": True,
+                "contact_email": email,
+                "subtotal": float(priced.subtotal),
+                "tax_rate": float(priced.tax_rate) if priced.tax_rate is not None else None,
+                "tax_amount": float(priced.tax_amount),
+                "tax_note": priced.tax_note,
+                "grand_total": float(priced.grand_total),
+                "shipping_address": _pick(checkout.get("shipping_address"), ADDRESS_FIELDS),
+                "billing_address": _pick(billing, ADDRESS_FIELDS),
+                "payment_card": _pick(card, CARD_SUMMARY_KEYS),
+            }
+            data["next_order"] += 1
+            data["guest_orders"].append(order)
             return copy.deepcopy(order)
 
         return self.update(place)

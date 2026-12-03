@@ -92,10 +92,10 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertTrue(self.home.order_card.isHidden())
         self.assertTrue(self.home.reco_box.isHidden())
         self.assertFalse(self.home.guest_header.isHidden())
-        self.assertEqual(self.win.shell.nav.keys(), ["home", "search", "ask", "signin"])
+        self.assertEqual(self.win.shell.nav.keys(), ["home", "search", "ask", "cart", "signin"])
 
     def test_members_only_tabs_send_visitors_to_sign_in(self) -> None:
-        self.win.shell.show_tab("cart")
+        self.win.shell.show_tab("orders")
         self.assertIs(self.win.stack.currentWidget(), self.win.login)
 
     def test_category_chip_filters_books(self) -> None:
@@ -139,7 +139,9 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(shell.book.title.text(), card.book.title)
         self.assertEqual(shell.book.description.text(), card.book.description)
         self.assertFalse(shell.book.sign_in_btn.isHidden())
-        self.assertTrue(shell.book.add_btn.isHidden())
+        self.assertFalse(shell.book.add_btn.isHidden())  # guests can buy too
+        shell.book.add_btn.click()
+        self.assertEqual(len(self.win.session.cart), 1)
         shell.book.back.click()
         self.assertIs(shell.stack.currentWidget(), self.home)
 

@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLineEdit, QRadioButton, QVBoxLayout, QWidget,
 )
 
-from .. import billing
+from .. import auth, billing
 from ..checkout import Quote, quote
 from ..session import Session
 from ..widgets import make_button, make_label, scroll_column
@@ -97,6 +97,17 @@ class CheckoutDetailsPage(QWidget):
         outer.addWidget(scroll)
 
         col.addWidget(make_label("Checkout", "h2"))
+        # Guests only: where the receipt goes (no account to attach it to)
+        self.contact_box = QWidget()
+        contact = QVBoxLayout(self.contact_box)
+        contact.setContentsMargins(0, 0, 0, 0)
+        contact.setSpacing(8)
+        contact.addWidget(make_label("Contact email", "h3"))
+        self.email = _field("Email for your receipt")
+        contact.addWidget(self.email)
+        self.email_error = _error_label()
+        contact.addWidget(self.email_error)
+        col.addWidget(self.contact_box)
         col.addWidget(make_label("Shipping address", "h3"))
         self.shipping = AddressForm()
         col.addWidget(self.shipping)
@@ -173,8 +184,10 @@ class CheckoutDetailsPage(QWidget):
             edit.clear()
         for box in (self.save_addresses, self.save_card):
             box.setChecked(False)
-        for label in (self.shipping_error, self.billing_error, self.card_error):
+        for label in (self.email_error, self.shipping_error, self.billing_error, self.card_error):
             _set_error(label, "")
+        self.contact_box.setVisible(self.is_guest)
+        self.save_addresses.setVisible(not self.is_guest)
         profile = self._profile()
         shipping, billing_address = profile["shipping_address"], profile["billing_address"]
         self.shipping.set_address(shipping)
@@ -182,6 +195,11 @@ class CheckoutDetailsPage(QWidget):
         self.same_as_shipping.setChecked(not billing_address or billing_address == shipping)
         self.billing.setVisible(not self.same_as_shipping.isChecked())
         self._refresh_card_options(profile["payment_card"])
+
+    @property
+    def is_guest(self) -> bool:
+        user = self.session.user
+        return user is None or user.is_visitor
 
     def _profile(self) -> dict:
         empty = {"shipping_address": None, "billing_address": None, "payment_card": None}
@@ -211,8 +229,8 @@ class CheckoutDetailsPage(QWidget):
     def _sync_card_form(self, *_args) -> None:
         new = self.use_new.isChecked()
         self.card_form.setVisible(new)
-        self.save_card.setVisible(new)
-        if not new:
+        self.save_card.setVisible(new and not self.is_guest)
+        if not new or self.is_guest:
             self.save_card.setChecked(False)
 
     def clear_card_inputs(self) -> None:
@@ -235,6 +253,14 @@ class CheckoutDetailsPage(QWidget):
         summary), "save_addresses", "save_card"} or None if something is invalid."""
         ok = True
         shipping = billing_address = card = None
+        email = None
+        if self.is_guest:
+            try:
+                email = auth.clean_email(self.email.text())
+                _set_error(self.email_error, "")
+            except auth.AuthError as exc:
+                _set_error(self.email_error, str(exc))
+                ok = False
         try:
             shipping = billing.clean_address(self.shipping.raw())
             _set_error(self.shipping_error, "")
@@ -272,10 +298,13 @@ class CheckoutDetailsPage(QWidget):
             "shipping_address": shipping,
             "billing_address": billing_address,
             "payment_card": card,
-            "save_addresses": self.save_addresses.isChecked(),
-            "save_card": (new_card and self.save_card.isChecked())
-            or (self.use_entered.isChecked() and self._save_entered),
+            "save_addresses": not self.is_guest and self.save_addresses.isChecked(),
+            "save_card": not self.is_guest
+            and ((new_card and self.save_card.isChecked())
+                 or (self.use_entered.isChecked() and self._save_entered)),
         }
+        if self.is_guest:
+            details["contact_email"] = email
         if new_card:
             self._save_entered = details["save_card"]
             self._entered_card = dict(card)
@@ -346,6 +375,7 @@ class CheckoutConfirmPage(QWidget):
         self.back_btn.setVisible(not self.placed)
         self.place_btn.setVisible(not self.placed)
         self.orders_btn.setVisible(self.placed)
+        self.orders_btn.setText("Continue shopping" if self.details_is_guest() else "View my orders")
 
     def show_details(self, details: dict) -> None:
         """Price the current cart with the billing ZIP and show the receipt."""
@@ -355,7 +385,8 @@ class CheckoutConfirmPage(QWidget):
     def refresh(self) -> None:
         if self._details is None or self.placed:
             return
-        role = self.session.user.role if self.session.user else "RC"
+        user = self.session.user
+        role = "VS" if user is None or user.is_visitor else user.role
         zip_code = billing.zip5(self._details["billing_address"])
         self._quote = quote(list(self.session.cart), role, zip_code)
         self._render()
@@ -391,6 +422,9 @@ class CheckoutConfirmPage(QWidget):
             self._row("Sales tax", f"${q.tax_amount:.2f}")
             self.receipt.addWidget(make_label(q.tax_note, "caption", wrap=True))
         self._row("Total", f"${q.grand_total:.2f}", "h3")
+        if details.get("contact_email"):
+            self.receipt.addWidget(make_label("Receipt for", "h3"))
+            self.receipt.addWidget(make_label(details["contact_email"], "muted"))
         self.receipt.addWidget(make_label("Ship to", "h3"))
         self.receipt.addWidget(make_label(billing.format_address(details["shipping_address"]), "muted", wrap=True))
         self.receipt.addWidget(make_label("Bill to", "h3"))
@@ -406,18 +440,23 @@ class CheckoutConfirmPage(QWidget):
         self.placing = True
         try:
             order = self.session.checkout(
-                details["shipping_address"], details["billing_address"], details["payment_card"]
+                details["shipping_address"], details["billing_address"], details["payment_card"],
+                details.get("contact_email"),
             )
         finally:
             self.placing = False
         if order is None:
-            _set_error(self.error, "Your cart is empty or your account can't place orders.")
+            _set_error(self.error, "Your cart is empty or the contact email is missing.")
             return
         self._save_to_profile(details)
         self.order = order
         self.title.setText(f"Order #{order.number} placed")
         self._sync_buttons()
         self.order_placed.emit(order)
+
+    def details_is_guest(self) -> bool:
+        user = self.session.user
+        return user is None or user.is_visitor
 
     def _save_to_profile(self, details: dict) -> None:
         fields = {}
@@ -426,7 +465,7 @@ class CheckoutConfirmPage(QWidget):
             fields["billing_address"] = details["billing_address"]
         if details.get("save_card"):
             fields["payment_card"] = details["payment_card"]
-        if fields and self.session.user is not None:
+        if fields and not self.details_is_guest():
             try:
                 self.session.store.update_profile(self.session.user.email, **fields)
             except (ValueError, KeyError):

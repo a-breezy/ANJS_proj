@@ -95,15 +95,34 @@ class Session(QObject):
         shipping_address: dict | None = None,
         billing_address: dict | None = None,
         payment_card: dict | None = None,
+        contact_email: str | None = None,
     ) -> Order | None:
         """Place the order for the cart and clear it.
 
         The addresses come from billing.clean_address and the card is the safe
         summary from billing.clean_card (never a number or CVV). The billing
-        ZIP sets the sales tax. Returns None for no user, a visitor or an
-        empty cart."""
-        if not self.cart or self.user is None or self.user.is_visitor:
+        ZIP sets the sales tax. Guests (no user, or a visitor) pay full price
+        and the order is kept apart from every account; ``contact_email`` is
+        required for them. Returns None for an empty cart."""
+        if not self.cart:
             return None
+        if self.user is None or self.user.is_visitor:
+            if not contact_email:
+                return None
+            order = ReceiptOrder.from_record(
+                self.store.add_guest_order(
+                    contact_email,
+                    [book.id for book in self.cart],
+                    {
+                        "shipping_address": shipping_address,
+                        "billing_address": billing_address,
+                        "payment_card": payment_card,
+                    },
+                )
+            )
+            self.cart.clear()
+            self.cart_changed.emit()
+            return order
 
         details = None
         if shipping_address or billing_address or payment_card:

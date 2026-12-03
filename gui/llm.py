@@ -241,10 +241,10 @@ def system_prompt(
             "Answer questions about available books, authors, categories, and prices.",
             "Do not provide private customer information or bookstore financial reports.",
             "Suggest creating an account for personalized recommendations and purchase history.",
-            "Visitors cannot add books to a cart; if asked, tell them to sign in first.",
+            "Visitors can add books to a cart and check out as a guest without an account.",
         ]
 
-    if role in ("RC", "VC", "SU"):
+    if role in ("RC", "VC", "SU", "VS"):
         lines += CART_ACTION_RULES
 
     if role in ("RC", "VC"):

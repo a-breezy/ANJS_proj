@@ -38,6 +38,13 @@ def _check_email(email: str) -> None:
         raise AuthError("Enter a valid email address.")
 
 
+def clean_email(email: str) -> str:
+    """Trim, lower-case and validate an email (sign-up and guest checkout)."""
+    email = email.strip().lower()
+    _check_email(email)
+    return email
+
+
 def _verified_record(store: Store, email: str, password: str) -> dict:
     record = store.get_user(email)
     if record is None or not password or not hmac.compare_digest(
