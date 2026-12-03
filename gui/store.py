@@ -7,15 +7,20 @@ re-implementing the methods of :class:`Store`.
 """
 from __future__ import annotations
 
+import copy
 import math
 import json
 import os
+from typing import Callable
 from datetime import date
 from pathlib import Path
+from .billing import ADDRESS_FIELDS
+from .checkout import quote
 from .data import book_by_id
 
 DEFAULT_DIR = Path(__file__).resolve().parents[1] / ".data"
 FIRST_ORDER_NUMBER = 1001
+VALID_ROLES = {"RC", "VC", "SU"}  # "VS" (visitor) is never stored
 
 
 def default_path() -> Path:
@@ -23,9 +28,21 @@ def default_path() -> Path:
 
 
 class Store:
+    """JSON-file store. Every public method re-reads the file if another
+    Store object (or script) changed it, and every write goes through
+    :meth:`update`, so two Store objects never overwrite each other's data."""
+
     def __init__(self, path: Path | str | None = None) -> None:
         self.path = Path(path) if path else default_path()
         self._data = self._load()
+        self._stamp = self._file_stamp()
+
+    def _file_stamp(self) -> tuple[int, int] | None:
+        try:
+            st = self.path.stat()
+        except FileNotFoundError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
 
     def _load(self) -> dict:
         try:
@@ -35,123 +52,283 @@ class Store:
         data.setdefault("users", {})
         data.setdefault("orders", {})
         data.setdefault("next_order", FIRST_ORDER_NUMBER)
+        data.setdefault("reviews", {})
         return data
+
+    def _reload_if_changed(self) -> None:
+        stamp = self._file_stamp()
+        if stamp != self._stamp:
+            self._data = self._load()
+            self._stamp = stamp
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
+        tmp.replace(self.path)  # atomic on POSIX and Windows
+        self._stamp = self._file_stamp()
+
+    def update(self, fn: Callable[[dict], object]):
+        """Reload, apply ``fn(data)``, save, and return ``fn``'s result.
+
+        If ``fn`` raises, nothing is saved."""
+        self._reload_if_changed()
+        try:
+            result = fn(self._data)
+        except BaseException:
+            self._data = self._load()  # drop any half-applied changes
+            raise
+        self._save()
+        return result
 
     # --- users ------------------------------------------------------------
     def get_user(self, email: str) -> dict | None:
-        return self._data["users"].get(email.strip().lower())
+        """A copy of the account record (use update_user to change it)."""
+        self._reload_if_changed()
+        record = self._data["users"].get(email.strip().lower())
+        return copy.deepcopy(record) if record is not None else None
+
+    def list_users(self) -> list[dict]:
+        self._reload_if_changed()
+        return copy.deepcopy(list(self._data["users"].values()))
+
+    def update_user(self, email: str, fn: Callable[[dict], object]):
+        """Apply ``fn(record)`` to an existing account and save. Returns
+        ``fn``'s result; raises ValueError if the account does not exist."""
+        key = email.strip().lower()
+
+        def apply(data: dict):
+            record = data["users"].get(key)
+            if record is None:
+                raise ValueError("Account not found.")
+            return fn(record)
+
+        return self.update(apply)
 
     def add_user(self, record: dict) -> None:
         email = record["email"].strip().lower()
+        role = record.get("role", "RC")
+        if role not in VALID_ROLES:
+            raise ValueError(f"Invalid role: {role!r}")
 
-        if email in self._data["users"]:
-            raise KeyError(email)
+        def add(data: dict) -> None:
+            if email in data["users"]:
+                raise KeyError(email)
+            data["users"][email] = {
+                "shipping_address": "",
+                "purchase_count": 0,
+                "total_spent": 0.0,
+                **record,
+                "email": email,
+                "role": role,
+            }
 
-        self._data["users"][email] = {
-            **record,
-            "email": email,
-            "role": "RC",
-            "shipping_address": "",
-            "purchase_count": 0,
-            "total_spent": 0.0,
-        }
+        self.update(add)
 
-        self._save()
+    def set_role(self, email: str, role: str) -> None:
+        """Change an existing account's role (RC, VC or SU) and save."""
+        if role not in VALID_ROLES:
+            raise ValueError(f"Invalid role: {role!r}")
+        self.update_user(email, lambda record: record.__setitem__("role", role))
+
+    # --- profile: addresses, saved card, AI preferences ----------------------
+    # Validate with gui.billing before saving. payment_card is only ever the
+    # safe summary from billing.clean_card (never a full number or CVV).
+    PROFILE_KEYS = ("shipping_address", "billing_address", "payment_card", "llm_prefs")
+
+    def get_profile(self, email: str) -> dict:
+        """{"shipping_address", "billing_address", "payment_card": dict | None,
+        "llm_prefs": dict}. Raises ValueError if the account does not exist."""
+        record = self.get_user(email)
+        if record is None:
+            raise ValueError("Account not found.")
+        profile = {key: record.get(key) or None for key in self.PROFILE_KEYS}
+        profile["llm_prefs"] = profile["llm_prefs"] or {}
+        return profile
+
+    def update_profile(self, email: str, **fields) -> None:
+        """Set any of PROFILE_KEYS; passing None clears that field."""
+        unknown = set(fields) - set(self.PROFILE_KEYS)
+        if unknown:
+            raise KeyError(f"Not profile fields: {sorted(unknown)}")
+        card = fields.get("payment_card")
+        if card and set(card) - {"cardholder", "brand", "last4", "exp_month", "exp_year"}:
+            raise ValueError("Only a card summary may be stored (see billing.clean_card).")
+
+        def apply(record: dict) -> None:
+            for key, value in fields.items():
+                if value is None:
+                    record.pop(key, None)
+                else:
+                    record[key] = copy.deepcopy(value)
+
+        self.update_user(email, apply)
+
+    def change_email(self, old: str, new: str) -> None:
+        """Move an account (and its orders and reviews) to a new email.
+        Raises ValueError if the old account is missing or the new one exists."""
+        old_key, new_key = old.strip().lower(), new.strip().lower()
+
+        def move(data: dict) -> None:
+            if old_key not in data["users"]:
+                raise ValueError("Account not found.")
+            if new_key == old_key:
+                return
+            if new_key in data["users"]:
+                raise ValueError("An account with that email already exists.")
+            record = data["users"].pop(old_key)
+            record["email"] = new_key
+            data["users"][new_key] = record
+            if old_key in data["orders"]:
+                data["orders"][new_key] = data["orders"].pop(old_key)
+            for reviews in data["reviews"].values():
+                for review in reviews:
+                    if review.get("author_email") == old_key:
+                        review["author_email"] = new_key
+
+        self.update(move)
 
     def add_face_template(self, email: str, features: list[float]) -> None:
         """Save one face scan for an existing account."""
-        record = self.get_user(email)
-
-        if record is None:
-            raise ValueError("Account not found.")
-
         if len(features) != 128 or not all(math.isfinite(x) for x in features):
             raise ValueError("Invalid face features.")
 
-        templates = record.setdefault("face_templates", [])
+        def add(record: dict) -> None:
+            templates = record.setdefault("face_templates", [])
+            if len(templates) >= 4:
+                raise ValueError("This account already has 4 face scans.")
+            templates.append([float(x) for x in features])
 
-        if len(templates) >= 4:
-            raise ValueError("This account already has 4 face scans.")
-
-        templates.append([float(x) for x in features])
-        self._save()
+        self.update_user(email, add)
 
     def remove_face_templates(self, email: str) -> None:
         """Remove saved face scans from an account."""
-        record = self.get_user(email)
+        self.update_user(email, lambda record: record.pop("face_templates", None))
 
-        if record is None:
-            raise ValueError("Account not found.")
-
-        record.pop("face_templates", None)
-        self._save()
-
-    """Finds accounts that have enrolled faces"""
-    def enrolled_face_accounts(self) -> list[dict]: 
+    def enrolled_face_accounts(self) -> list[dict]:
         """Find accounts that have face scans saved."""
         return [
             {
                 "name": record["name"],
                 "email": record["email"],
+                "role": record.get("role", "RC"),
                 "face_templates": record["face_templates"],
             }
-            for record in self._data["users"].values()
+            for record in self.list_users()
             if record.get("face_templates")
         ]
 
+    # --- reviews and taboo words -------------------------------------------
+    def get_reviews(self, book_id: int) -> list[dict]:
+        self._reload_if_changed()
+        return copy.deepcopy(self._data["reviews"].get(str(book_id), []))
+
+    def review_book_ids(self) -> list[int]:
+        """Ids of every book that has at least one review."""
+        self._reload_if_changed()
+        return [int(k) for k, v in self._data["reviews"].items() if v]
+
+    def add_review(self, book_id: int, entry: dict) -> None:
+        """Save a review. A signed-in author (non-empty ``author_email``) has
+        one review per book: a new one replaces their earlier one."""
+        email = entry.get("author_email", "")
+
+        def add(data: dict) -> None:
+            reviews = data["reviews"].setdefault(str(book_id), [])
+            if email:
+                reviews[:] = [r for r in reviews if r.get("author_email") != email]
+            reviews.append(entry)
+
+        self.update(add)
+
+    def get_taboo_words(self) -> list[str] | None:
+        """The taboo list, or None if it has never been initialised."""
+        self._reload_if_changed()
+        words = self._data.get("taboo_words")
+        return None if words is None else list(words)
+
+    def set_taboo_words(self, words: list[str]) -> None:
+        self.update(lambda data: data.__setitem__("taboo_words", list(words)))
+
     # --- orders -----------------------------------------------------------
     def orders_for(self, email: str) -> list[dict]:
-        return list(self._data["orders"].get(email.strip().lower(), []))
+        self._reload_if_changed()
+        return copy.deepcopy(self._data["orders"].get(email.strip().lower(), []))
 
     def financial_summary(self) -> dict:
+        """Bookstore-wide figures for super-users (see gui/reports.py)."""
         from .reports import financial_report
 
+        self._reload_if_changed()
         orders = [
             order
             for customer_orders in self._data["orders"].values()
             for order in customer_orders
         ]
-
         users = list(self._data["users"].values())
+        return copy.deepcopy(financial_report(orders, users))
 
-        return financial_report(orders, users)
+    def add_order(self, email: str, book_ids: list[int], checkout: dict | None = None) -> dict:
+        """Place an order. ``checkout`` (optional) holds ``shipping_address``,
+        ``billing_address`` and ``payment_card`` (a clean_card summary); the
+        billing ZIP then sets the sales tax. The full card number is never
+        accepted: only the summary keys are kept."""
+        books = [b for b in map(book_by_id, book_ids) if b is not None]
+        key = email.strip().lower()
+        checkout = checkout or {}
+        card = checkout.get("payment_card")
+        if card and set(card) - CARD_SUMMARY_KEYS:
+            raise ValueError("Only a card summary may be stored (see billing.clean_card).")
 
-    def add_order(self, email: str, book_ids: list[int]) -> dict:
-        order_total = 0.0
-        for book_id in book_ids:
-            book = book_by_id(book_id)
-            if book is not None:
-                order_total += book.price
+        def place(data: dict) -> dict:
+            user = data["users"].get(key)
+            role = user["role"] if user else "RC"
+            billing = checkout.get("billing_address")
+            priced = quote(books, role, (billing or {}).get("zip", ""))
+            final_total = float(priced.taxable)  # merchandise total, before tax
 
-        user = self.get_user(email)
-        discount_rate = 0.10 if user and user["role"] == "VC" else 0.0
-        discount_amount = round(order_total * discount_rate, 2)
-        final_total = round(order_total - discount_amount, 2)
+            order = {
+                "number": data["next_order"],
+                "placed": date.today().isoformat(),
+                "status": "processing",
+                "progress": 0.15,
+                "book_ids": list(book_ids),
+                "total": final_total,
+                "discount_amount": float(priced.discount),
+            }
+            if checkout:
+                order.update({
+                    "subtotal": float(priced.subtotal),
+                    "tax_rate": float(priced.tax_rate) if priced.tax_rate is not None else None,
+                    "tax_amount": float(priced.tax_amount),
+                    "tax_note": priced.tax_note,
+                    "grand_total": float(priced.grand_total),
+                    "shipping_address": _pick(checkout.get("shipping_address"), ADDRESS_FIELDS),
+                    "billing_address": _pick(billing, ADDRESS_FIELDS),
+                    "payment_card": _pick(card, CARD_SUMMARY_KEYS),
+                })
+            data["next_order"] += 1
+            data["orders"].setdefault(key, []).append(order)
+            if user is not None:
+                user["purchase_count"] = user.get("purchase_count", 0) + 1
+                user["total_spent"] = round(user.get("total_spent", 0.0) + final_total, 2)
+                # A demoted VC must earn VIP status again: only count activity
+                # since the demotion (baseline is 0 for never-demoted users).
+                baseline = user.get("promotion_baseline", {})
+                purchases_since = user["purchase_count"] - baseline.get("purchases", 0)
+                spent_since = user["total_spent"] - baseline.get("spent", 0.0)
+                if user["role"] == "RC" and (purchases_since > 3 or spent_since > 200):
+                    user["role"] = "VC"
+            return copy.deepcopy(order)
 
-        order = {
-            "number": self._data["next_order"],
-            "placed": date.today().isoformat(),
-            "status": "processing",
-            "progress": 0.15,
-            "book_ids": list(book_ids),
-            "total": final_total,
-            "discount_amount": discount_amount,
-        }
-        self._data["next_order"] += 1
-        self._data["orders"].setdefault(email.strip().lower(), []).append(order)
-        user = self.get_user(email)
-        if user is not None:
-            user["purchase_count"] = user.get("purchase_count", 0) + 1
-            user["total_spent"] = round(user.get("total_spent", 0.0) + final_total, 2)
-            if user["role"] == "RC" and (
-                user["purchase_count"] > 3 or user["total_spent"] > 200
-            ):
-                user["role"] = "VC"
-        self._save()
-        return order
+        return self.update(place)
+
+
+CARD_SUMMARY_KEYS = {"cardholder", "brand", "last4", "exp_month", "exp_year"}
+
+
+def _pick(source: dict | None, keys) -> dict | None:
+    """A copy of ``source`` with only ``keys`` (None stays None)."""
+    if not source:
+        return None
+    return {k: source[k] for k in source if k in keys}

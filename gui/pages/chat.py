@@ -2,7 +2,9 @@
 
 Replies stream in from Ollama (see :mod:`gui.llm`) on a background thread so
 the window stays responsive. The model is told about the catalog and, when
-someone is signed in, the books they have already bought.
+someone is signed in, the books they have already bought. It can also add
+books to the cart, but only through :mod:`gui.chat_actions`, which the app
+carries out and reports (the model never changes the cart by itself).
 """
 from __future__ import annotations
 
@@ -11,7 +13,7 @@ import threading
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
-from .. import data, llm
+from .. import chat_actions, data, llm
 from ..session import Session
 from ..widgets import Page, make_button, make_label, scroll_column
 
@@ -20,7 +22,8 @@ SUGGESTIONS = [
     "I loved a book about systems thinking. What next?",
     "Help me pick a textbook for discrete math",
 ]
-GREETING = "Tell me what you've enjoyed lately, or what you're in the mood for, and I'll suggest a book."
+SIGN_IN_TO_ADD = "Sign in to add books to your cart. I can still help you choose one."
+GREETING ="Tell me what you've enjoyed lately, or what you're in the mood for, and I'll suggest a book."
 
 
 class _Bridge(QObject):
@@ -38,9 +41,9 @@ def _emit(signal, *args) -> None:
         pass
 
 
-def _stream(bridge: _Bridge, request_id: int, messages: list[dict]) -> None:
+def _stream(bridge: _Bridge, request_id: int, messages: list[dict], prefs: dict | None = None) -> None:
     try:
-        for piece in llm.stream_chat(messages):
+        for piece in llm.stream_chat(messages, prefs=prefs):
             _emit(bridge.chunk, request_id, piece)
     except llm.LLMError as exc:
         _emit(bridge.failed, request_id, str(exc))
@@ -164,6 +167,17 @@ class ChatPage(Page):
         self.suggestions.hide()
         self._history.append({"role": "user", "content": text})
         self.messages.addWidget(Bubble(text, "user"))
+
+        # "add <title> to my cart" is done by the app itself, without asking the model.
+        requests = chat_actions.explicit_add_request(text, data.BOOKS)
+        if requests is not None:
+            if not self.session.signed_in:  # visitors can chat but have no cart
+                self._reply_locally(SIGN_IN_TO_ADD)
+                return
+            reply, _added = chat_actions.run_requests(self.session, requests)
+            self._reply_locally(reply)
+            return
+
         self._pending = Bubble("Thinking…", "bot")
         self._reply = ""
         self.messages.addWidget(self._pending)
@@ -183,6 +197,7 @@ class ChatPage(Page):
             self._on_chunk(self._request_id, answer)
             self._on_done(self._request_id)
             return
+        prefs = self._prefs()
         purchased = (
             [book for book, _order in self.session.purchases]
             if role in ("RC", "VC")
@@ -196,14 +211,31 @@ class ChatPage(Page):
                     purchased,
                     role=role,
                     orders=self.session.orders if role in ("RC", "VC") else (),
+                    query=text,
+                    prefs=prefs,
                     financial_summary=report,
                 ),
             },
-            *self._history,
+            *self._history[-llm.MAX_HISTORY_MESSAGES:],
         ]
-        threading.Thread(target=_stream, args=(self._bridge, self._request_id, messages), daemon=True).start()
+        threading.Thread(target=_stream, args=(self._bridge, self._request_id, messages, prefs), daemon=True).start()
 
     # --- internals --------------------------------------------------------
+    def _prefs(self) -> dict:
+        """The signed-in user's AI preferences, read fresh so changes apply to the next message."""
+        user = self.session.user
+        try:
+            raw = self.session.store.get_profile(user.email)["llm_prefs"] if user else {}
+        except ValueError:
+            raw = {}
+        return llm.normalize_prefs(raw)
+
+    def _reply_locally(self, text: str) -> None:
+        """Show an answer the app wrote itself (no model call) and keep it in the conversation."""
+        self.messages.addWidget(Bubble(text, "bot"))
+        self._history.append({"role": "assistant", "content": text})
+        self._scroll_to_end()
+
     def _send_input(self) -> None:
         text = self.input.text()
         if text.strip() and not self.busy:
@@ -215,14 +247,20 @@ class ChatPage(Page):
         self.send_btn.setText("…" if busy else "Send")
 
     def _scroll_to_end(self) -> None:
-        bar = self.scroll.verticalScrollBar()
-        QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
+        def go() -> None:
+            try:
+                bar = self.scroll.verticalScrollBar()
+                bar.setValue(bar.maximum())
+            except RuntimeError:  # the window was closed before the timer fired
+                pass
+
+        QTimer.singleShot(0, go)
 
     def _on_chunk(self, request_id: int, piece: str) -> None:
         if request_id != self._request_id or self._pending is None:
             return
         self._reply += piece
-        self._pending.set_text(self._reply)
+        self._pending.set_text(chat_actions.strip_markers(self._reply, streaming=True))
         self._scroll_to_end()
 
     def _on_failed(self, request_id: int, message: str) -> None:
@@ -240,8 +278,29 @@ class ChatPage(Page):
     def _on_done(self, request_id: int) -> None:
         if request_id != self._request_id or self._pending is None:
             return
-        self._history.append({"role": "assistant", "content": self._reply})
-        if not self._reply:
+        text = self._finish_reply(self._reply)
+        self._history.append({"role": "assistant", "content": text})
+        if not text:
             self._pending.set_text("(The model didn't reply. Try asking another way.)")
+        else:
+            self._pending.set_text(text)
         self._pending = None
         self._set_busy(False)
+        self._scroll_to_end()
+
+    def _finish_reply(self, raw: str) -> str:
+        """Carry out any cart request in the model's reply and return the text to show.
+
+        The customer only sees what actually happened: confirmations come from the app,
+        and a claim that the cart changed, with no request behind it, gets a warning.
+        """
+        shown = chat_actions.strip_markers(raw)
+        args = chat_actions.extract_add_requests(raw)
+        if args and not self.session.signed_in:
+            return "\n\n".join(part for part in [shown, SIGN_IN_TO_ADD] if part)
+        if args:
+            lines, _added = chat_actions.run_model_markers(self.session, args)
+            return "\n\n".join(part for part in [shown, *lines] if part)
+        if chat_actions.claims_cart_change(shown):
+            return f"{shown}\n\n{chat_actions.NOT_ADDED_WARNING}"
+        return shown

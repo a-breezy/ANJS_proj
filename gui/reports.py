@@ -32,6 +32,9 @@ def financial_report(orders: list[dict], users: list[dict]) -> dict:
         "total_discounts": round(
             sum(o.get("discount_amount", 0.0) for o in orders), 2
         ),
+        "total_tax": round(
+            sum(o.get("tax_amount") or 0.0 for o in orders), 2
+        ),
         "books_sold": sum(book_sales.values()),
         "orders_by_day": dict(sorted(orders_by_day.items())),
         "top_selling_books": top_books,
