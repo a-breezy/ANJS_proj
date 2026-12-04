@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from datetime import date
 
-from .data import SAMPLE_BOOKS, Book
+from .data import BOOKS, Book
 from .store import Store
 
 DEFAULT_TABOO_WORDS = ["spam", "scam", "trash", "idiot"]
@@ -183,7 +183,7 @@ class ReviewService:
         """Books with > 3 reviews and weighted average rating < 2.0 (SU only)."""
         return [
             (book, avg, count)
-            for book in SAMPLE_BOOKS
+            for book in BOOKS
             for avg, count in [self.rating_summary(book.id)]
             if count > 3 and avg < 2.0
         ]
@@ -192,7 +192,7 @@ class ReviewService:
         """Books with > 3 reviews and weighted average rating > 4.0 (SU only)."""
         return [
             (book, avg, count)
-            for book in SAMPLE_BOOKS
+            for book in BOOKS
             for avg, count in [self.rating_summary(book.id)]
             if count > 3 and avg > 4.0
         ]
@@ -205,8 +205,10 @@ class ReviewService:
         ]
 
     def unsuspend_user(self, email: str) -> None:
-        user = self.store.get_user(email)
-        if user is not None:
-            user["suspended"] = False
-            user["warnings"] = 0
-            self.store._save()
+        """Reject the old free-reactivation path; a deposit is now required."""
+        raise ValueError("Reactivation requires an SU deposit leaving a positive balance.")
+
+    def deposit_and_reactivate(self, admin_email: str, email: str,
+                               amount: float | str) -> float:
+        """Delegate authorization and balance checks to the account store."""
+        return self.store.reactivate_with_deposit(admin_email, email, amount)

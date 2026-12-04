@@ -279,10 +279,17 @@ class TestReviews(unittest.TestCase):
     def test_account_reactivation(self):
         self.submit(comment="spam scam trash")
         self.submit(comment="spam scam trash")
+        self.store.add_user({"name": "Admin", "email": "admin@example.com"})
+        self.store.get_user("admin@example.com")["role"] = "SU"
 
-        self.reviews.unsuspend_user(self.email)
+        with self.assertRaises(ValueError):
+            self.reviews.unsuspend_user(self.email)  # old bypass blocked
+        new_balance = self.reviews.deposit_and_reactivate(
+            "admin@example.com", self.email, 10.00
+        )
 
         user = self.store.get_user(self.email)
+        self.assertEqual(new_balance, 10.0)
         self.assertFalse(user["suspended"])
         self.assertEqual(user["warnings"], 0)
         self.assertEqual(self.reviews.suspended_users(), [])

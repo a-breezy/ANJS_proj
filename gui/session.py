@@ -93,6 +93,13 @@ class Session(QObject):
         if not self.cart:
             return None
 
+        # Block stale sessions already suspended in the store.
+        if self.user is not None and not self.user.is_visitor:
+            record = self.store.get_user(self.user.email)
+            if record is None or record.get("suspended", False):
+                self.sign_out()
+                return None
+
         # Guest checkout
         if self.user is None or self.user.is_visitor:
             order = Order.from_record(
@@ -115,6 +122,12 @@ class Session(QObject):
         )
 
         updated_user = self.store.get_user(self.user.email)
+
+        # The overdraft purchase completed, but the suspended customer
+        # must be signed out now. Return the order to the caller.
+        if updated_user is not None and updated_user.get("suspended", False):
+            self.sign_out()
+            return order
 
         if (
             updated_user is not None
