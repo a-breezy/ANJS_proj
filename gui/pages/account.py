@@ -34,6 +34,8 @@ class AccountPage(Page):
         row.addStretch()
         col.addLayout(row)
         col.addSpacing(8)
+        self.balance_label = make_label("", "field")
+        col.addWidget(self.balance_label)
         col.addWidget(make_label("Appearance", "field"))
         col.addWidget(ThemeSwitch())
         self.su_btn = make_button("SU: Order Lists & Taboo Words", "primary", height=46)
@@ -44,6 +46,7 @@ class AccountPage(Page):
         sign_out.clicked.connect(self.sign_out_requested)
         col.addWidget(sign_out)
         session.user_changed.connect(self.refresh)
+        session.orders_changed.connect(self.refresh)
         self.refresh()
 
     def refresh(self) -> None:
@@ -51,4 +54,11 @@ class AccountPage(Page):
         self.avatar.set_initial(user.initial if user else "?")
         self.name.setText(user.name if user else "")
         self.email.setText(user.email if user else "")
+        record = self.session.store.get_user(user.email) if user else None
+        customer = bool(record and record.get("role", "RC") in ("RC", "VC"))
+        self.balance_label.setVisible(customer)
+        if customer:
+            self.balance_label.setText(f"Account balance: ${float(record.get('balance', 0.0)):.2f}")
+        else:
+            self.balance_label.setText("")
         self.su_btn.setVisible(bool(user and user.is_admin))
