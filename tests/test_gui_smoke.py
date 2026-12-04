@@ -222,15 +222,13 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertNotIn(PASSWORD, self.store.path.read_text())
 
     def test_face_scan_does_not_sign_in_without_enrolled_face(self) -> None:
-        original = login_module.SCAN_MS
-        login_module.SCAN_MS = 30
-        try:
-            self.win.show_login()
+        # When nobody has enrolled, clicking Scan should not open the camera.
+        self.win.show_login()
+        with mock.patch.object(login_module, "FaceScanDialog") as dialog:
             self.win.login.scan_btn.click()
-            self.assertFalse(self.win.login.scan_btn.isEnabled())
-            QTest.qWait(200)
-        finally:
-            login_module.SCAN_MS = original
+            dialog.assert_not_called()
+        self.assertTrue(self.win.login.scan_btn.isEnabled())
+        self.assertIn("No face enrolled", self.win.login.caption.text())
         self.assertIs(self.win.stack.currentWidget(), self.win.login)
 
     # --- cart, orders and history ----------------------------------------
