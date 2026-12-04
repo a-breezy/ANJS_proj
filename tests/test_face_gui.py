@@ -51,7 +51,8 @@ class FaceGuiTests(unittest.TestCase):
             def exec(self):
                 return QDialog.DialogCode.Accepted
 
-        with patch("gui.pages.login.FaceScanDialog", SuccessfulScan):
+        with patch("gui.pages.login.FaceScanDialog", SuccessfulScan), \
+             patch("gui.pages.login.ensure_face_models", return_value=True):
             self.win.login.scan_btn.click()
 
         self.assertEqual(self.win.session.user.email, "jane@example.com")
@@ -71,7 +72,8 @@ class FaceGuiTests(unittest.TestCase):
             def exec(self):
                 return QDialog.DialogCode.Rejected
 
-        with patch("gui.pages.login.FaceScanDialog", CanceledScan):
+        with patch("gui.pages.login.FaceScanDialog", CanceledScan), \
+             patch("gui.pages.login.ensure_face_models", return_value=True):
             self.win.login.scan_btn.click()
 
         self.assertIsNone(self.win.session.user)
