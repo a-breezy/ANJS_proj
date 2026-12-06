@@ -24,29 +24,19 @@ python -m pip install -r requirements.txt
 
 If you already created `.venv`, activate it and run only the `pip install` command. Choose `.venv` with **Python: Select Interpreter** in VS Code if imports fail.
 
-## 2. Download model files
+## 2. Face ID model files (automatic setup)
 
-Create `.data/models` in the project root, then put these **exact filenames** inside:
+Face ID uses YOLOv8 Face for detection, OpenCV YuNet for face alignment, and OpenCV SFace for recognition. The first time you use **Account > Set up Face ID**, Sonder will offer to download any missing model files (about 45 MB total). Confirm the download, and wait for it to finish. The **Face > Scan my face** login button can also prompt if models are missing.
 
-- `yolov8n-face.pt` — from [akanametov/yolo-face](https://github.com/akanametov/yolo-face) (find the `yolov8n-face.pt` model link in the README)
-- `face_detection_yunet_2023mar.onnx` — [OpenCV YuNet](https://huggingface.co/opencv/face_detection_yunet/blob/main/face_detection_yunet_2023mar.onnx)
-- `face_recognition_sface_2021dec.onnx` — [OpenCV SFace](https://huggingface.co/opencv/face_recognition_sface/blob/main/face_recognition_sface_2021dec.onnx)
+The models are saved in `.data/models` (Git-ignored), **not** in the Git repository. Already installed model files are left alone. Newly downloaded files are checked against their official SHA-256 hashes before installation; an interrupted or invalid download is not installed. You can cancel or use password login instead. An internet connection is needed for the initial download only.
 
-Download the **real binary file**, not an HTML page or Git LFS pointer. The `.data/` folder is ignored by Git. Do **not** commit model files, photos, or biometric templates.
+For manual recovery, download and place these files in `.data/models`:
 
-Expected structure:
+- `yolov8n-face.pt` — [YOLOv8 Face release](https://github.com/akanametov/yolo-face/releases/download/1.0.0/yolov8n-face.pt)
+- `face_detection_yunet_2023mar.onnx` — [OpenCV YuNet](https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx)
+- `face_recognition_sface_2021dec.onnx` — [OpenCV SFace](https://huggingface.co/opencv/face_recognition_sface/resolve/main/face_recognition_sface_2021dec.onnx)
 
-```text
-ANJS_proj/
-  .data/
-    models/
-      yolov8n-face.pt
-      face_detection_yunet_2023mar.onnx
-      face_recognition_sface_2021dec.onnx
-  gui/
-  scripts/
-  tests/
-```
+Only obtain model files from sources you trust. Do not commit them, face photos, or `.data/store.json`.
 
 ## 3. Create a local account
 
@@ -58,19 +48,17 @@ In the app, choose **Sign in > Create an account**, enter your name, email, and 
 
 The account lives only on your computer in `.data/store.json`. Teammates must make their own accounts; there is no shared account database yet.
 
-## 4. Enroll a face
+## 4. Set up Face ID inside Sonder
 
-Close the app or leave it open, then run:
+1. Sign in with your account password and open **Account > Set up Face ID**.
+2. If model files are missing, approve the one-time download.
+3. Read the biometric-data consent notice and enter your account password to confirm.
+4. Follow the onscreen camera prompts; Sonder collects **four** face scans automatically.
+5. After checking that your face is not enrolled on a different local account, the app saves your templates. The Account page now displays **On (4 scans)**.
 
-```bash
-python scripts/enroll_face.py
-```
+You can use **Re-scan my face** to replace the four scans or **Turn off Face ID** to remove them (password confirmation is required). If you cancel scanning, nothing new is saved. Raw camera photos are not stored by enrollment. A face already registered on another local account cannot be reused, to avoid ambiguous login.
 
-Enter the email and password you registered. Read the data storage prompt and type `yes` only if you want to enroll. Look toward the webcam and press **E** to save one face template (or **Q** to cancel). The enrolled numeric representation is saved in `.data/store.json`; the raw photo is not saved by the script.
-
-You may enroll up to four samples. For example, one with glasses and another without glasses. Run the enrollment script again for each sample.
-
-**Privacy:** treat `.data/store.json` as sensitive biometric data. It is not encrypted. Do not email or upload the file. The store has a `remove_face_templates(email)` method to remove biometric templates.
+For developers, `python scripts/enroll_face.py` is still available as the old manual enrollment tool.
 
 ## 5. Log in using your face
 

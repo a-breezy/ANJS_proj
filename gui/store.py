@@ -202,6 +202,23 @@ class Store:
 
         self.update_user(email, add)
 
+    def set_face_templates(self, email: str, templates: list[list[float]]) -> None:
+        """Replace an account's face scans with a new set, in one atomic write."""
+        if not 1 <= len(templates) <= 4:
+            raise ValueError("You need between 1 and 4 face scans.")
+        for features in templates:
+            if len(features) != 128 or not all(
+                isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+                for x in features
+            ):
+                raise ValueError("Invalid face features.")
+        clean = [[float(x) for x in features] for features in templates]
+
+        def replace(record: dict) -> None:
+            record["face_templates"] = clean
+
+        self.update_user(email, replace)
+
     def remove_face_templates(self, email: str) -> None:
         """Remove saved face scans from an account."""
         self.update_user(email, lambda record: record.pop("face_templates", None))

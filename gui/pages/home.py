@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QVBoxLayout, QWidget
 from .. import data
 from ..review_dialog import BookReviewsDialog
 from ..session import Session
+from ..review_dialog import BookReviewsDialog
 from ..widgets import Avatar, BadgeButton, Banner, Logo, Page, SearchField, make_button, make_label, scroll_column
 from .catalog import BookGrid, GuestBookCard, HorizontalRow, RecoCard, UserBookCard
 from .orders import OrderStatusCard

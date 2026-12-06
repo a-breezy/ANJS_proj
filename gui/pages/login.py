@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from .. import auth
 from ..face_dialog import FaceScanDialog
+from ..face_model_download_dialog import ensure_face_models
 from ..store import Store
 from ..widgets import Column, IconButton, Logo, Page, Viewfinder, make_button, make_label
 
@@ -185,7 +186,10 @@ class LoginPage(Page):
 
     def _start_scan(self) -> None:
         if not self.store.enrolled_face_accounts():
-            self.caption.setText("No face enrolled yet. Create an account and run the enrollment script first.")
+            self.caption.setText("No face enrolled yet. Sign in with your password, then set up Face ID in Account.")
+            return
+        if not ensure_face_models(self):
+            self.caption.setText("Face ID files are needed. You can still sign in with your password.")
             return
 
         self.scan_btn.setEnabled(False)
