@@ -165,5 +165,82 @@ class TestTabooWordManagement(unittest.TestCase):
         self.assertEqual(self.words(), before)
 
 
+
+
+class TestSuspendedAccountManagement(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.store = Store(Path(self.temp.name) / "store.json")
+        self.session = Session(self.store)
+        self.dialog = SuperUserModerationDialog(self.session)
+        self.addCleanup(self.dialog.close)
+
+    def suspend_customer(self, email="customer@example.com"):
+        self.store.add_user({
+            "name": "Test Customer",
+            "email": email,
+            "role": "RC",
+            "suspended": True,
+            "warnings": 3,
+        })
+        self.dialog._refresh_all()
+
+    def entries(self):
+        widget = self.dialog.susp_list
+        return [widget.item(i).text() for i in range(widget.count())]
+
+    def test_empty_suspended_list(self):
+        self.assertEqual(self.entries(), ["No suspended accounts."])
+
+    def test_suspended_customer_displayed(self):
+        self.suspend_customer()
+        self.assertIn(
+            "customer@example.com (Test Customer)",
+            self.entries(),
+        )
+
+    def test_reactivate_selected_customer(self):
+        self.suspend_customer()
+        self.dialog.susp_list.setCurrentRow(0)
+        self.dialog._unsuspend_selected()
+        self.assertFalse(
+            self.store.get_user("customer@example.com")["suspended"]
+        )
+        self.assertEqual(self.entries(), ["No suspended accounts."])
+
+    def test_reactivate_without_selection(self):
+        self.suspend_customer()
+        before = self.entries()
+        self.dialog.susp_list.setCurrentRow(-1)
+        self.dialog._unsuspend_selected()
+        self.assertEqual(self.entries(), before)
+
+    def test_empty_placeholder_is_safe(self):
+        self.dialog.susp_list.setCurrentRow(0)
+        self.dialog._unsuspend_selected()
+        self.assertEqual(self.entries(), ["No suspended accounts."])
+
+    def test_only_selected_customer_reactivated(self):
+        self.suspend_customer("first@example.com")
+        self.suspend_customer("second@example.com")
+        index = self.entries().index(
+            "first@example.com (Test Customer)"
+        )
+        self.dialog.susp_list.setCurrentRow(index)
+        self.dialog._unsuspend_selected()
+        self.assertFalse(
+            self.store.get_user("first@example.com")["suspended"]
+        )
+        self.assertTrue(
+            self.store.get_user("second@example.com")["suspended"]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
