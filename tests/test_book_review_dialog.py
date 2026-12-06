@@ -114,5 +114,71 @@ class TestBookReviewSubmission(unittest.TestCase):
         )
 
 
+
+class TestRegisteredBuyerReviews(unittest.TestCase):
+
+    setUpClass = classmethod(
+        TestBookReviewSubmission.setUpClass.__func__
+    )
+    submit = TestBookReviewSubmission.submit
+
+    def setUp(self):
+        TestBookReviewSubmission.setUp(self)
+        from gui.data import User
+
+        self.email = "buyer@example.com"
+        self.store.add_user({
+            "name": "Test Buyer",
+            "email": self.email,
+            "role": "RC",
+        })
+        self.session.sign_in(
+            User("Test Buyer", self.email, "RC")
+        )
+
+    def open_dialog(self, purchased=False):
+        if purchased:
+            self.store.add_order(self.email, [self.book.id])
+
+        self.dialog.close()
+        self.dialog = BookReviewsDialog(self.book, self.session)
+        self.addCleanup(self.dialog.close)
+
+    def labels(self):
+        from PySide6.QtWidgets import QLabel
+        return [x.text() for x in self.dialog.findChildren(QLabel)]
+
+    def test_verified_buyer_badge_displayed(self):
+        self.open_dialog(purchased=True)
+        self.assertIn(
+            "✓ Verified Buyer (2x weight)", self.labels()
+        )
+
+    def test_non_buyer_badge_not_displayed(self):
+        self.open_dialog()
+        self.assertNotIn(
+            "✓ Verified Buyer (2x weight)", self.labels()
+        )
+
+    def test_registered_review_author(self):
+        self.open_dialog()
+        self.submit("Enjoyable book")
+        reviews = self.dialog.service.reviews_for(self.book.id)
+        self.assertEqual(reviews[0]["author_name"], "Test Buyer")
+        self.assertEqual(reviews[0]["author_email"], self.email)
+
+    def test_purchased_book_review_verified(self):
+        self.open_dialog(purchased=True)
+        self.submit("Excellent book")
+        reviews = self.dialog.service.reviews_for(self.book.id)
+        self.assertTrue(reviews[0]["verified_buyer"])
+
+    def test_unpurchased_book_review_not_verified(self):
+        self.open_dialog()
+        self.submit("Interesting book")
+        reviews = self.dialog.service.reviews_for(self.book.id)
+        self.assertFalse(reviews[0]["verified_buyer"])
+
+
 if __name__ == "__main__":
     unittest.main()
