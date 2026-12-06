@@ -95,5 +95,75 @@ class TestModerationOrderLists(unittest.TestCase):
         )
 
 
+
+
+class TestTabooWordManagement(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.store = Store(Path(self.temp.name) / "store.json")
+        self.session = Session(self.store)
+        self.dialog = SuperUserModerationDialog(self.session)
+        self.addCleanup(self.dialog.close)
+
+    def words(self):
+        widget = self.dialog.taboo_list
+        return [widget.item(i).text() for i in range(widget.count())]
+
+    def test_default_words_displayed(self):
+        self.assertTrue(self.words())
+        self.assertEqual(
+            sorted(self.words()),
+            sorted(self.dialog.service.taboo_words()),
+        )
+
+    def test_add_word_updates_list(self):
+        self.dialog.word_input.setText("testforbidden")
+        self.dialog._add_word()
+        self.assertIn("testforbidden", self.words())
+        self.assertIn(
+            "testforbidden", self.dialog.service.taboo_words()
+        )
+
+    def test_successful_add_clears_input(self):
+        self.dialog.word_input.setText("testforbidden")
+        self.dialog._add_word()
+        self.assertEqual(self.dialog.word_input.text(), "")
+
+    def test_duplicate_word_not_added(self):
+        before = self.words()
+        self.dialog.word_input.setText(before[0])
+        self.dialog._add_word()
+        self.assertEqual(self.words(), before)
+
+    def test_blank_word_not_added(self):
+        before = self.words()
+        self.dialog.word_input.setText("   ")
+        self.dialog._add_word()
+        self.assertEqual(self.words(), before)
+
+    def test_remove_selected_word(self):
+        self.dialog.word_input.setText("testforbidden")
+        self.dialog._add_word()
+        index = self.words().index("testforbidden")
+        self.dialog.taboo_list.setCurrentRow(index)
+        self.dialog._remove_word()
+        self.assertNotIn("testforbidden", self.words())
+        self.assertNotIn(
+            "testforbidden", self.dialog.service.taboo_words()
+        )
+
+    def test_remove_without_selection(self):
+        before = self.words()
+        self.dialog.taboo_list.setCurrentRow(-1)
+        self.dialog._remove_word()
+        self.assertEqual(self.words(), before)
+
+
 if __name__ == "__main__":
     unittest.main()
