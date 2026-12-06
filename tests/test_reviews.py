@@ -9,6 +9,9 @@ from gui.store import Store
 from gui.reviews import ReviewService, DEFAULT_TABOO_WORDS
 
 
+BLOCKED = "spam scam trash idiot"  # spec: MORE than 3 taboo words blocks a comment
+
+
 class TestReviews(unittest.TestCase):
 
     def setUp(self):
@@ -210,13 +213,19 @@ class TestReviews(unittest.TestCase):
         entry = self.reviews.reviews_for(self.book_id)[0]
         self.assertEqual(entry["comment"], "**** ****")
 
-    def test_three_taboo_words_blocked(self):
+    def test_three_taboo_words_masked_four_blocked(self):
+        # Spec: 1-3 taboo words are masked and the comment is posted.
         result = self.submit(comment="spam scam trash")
-        self.assertFalse(result["accepted"])
+        self.assertTrue(result["accepted"])
         self.assertEqual(result["masked_count"], 3)
-        self.assertEqual(
-            self.reviews.reviews_for(self.book_id), []
-        )
+
+        # More than 3 blocks the comment; nothing new is posted.
+        before = self.reviews.reviews_for(self.book_id)
+        result = self.submit(comment=BLOCKED)
+        self.assertFalse(result["accepted"])
+        self.assertEqual(result["masked_count"], 4)
+        self.assertEqual(self.reviews.reviews_for(self.book_id), before)
+
 
     def test_four_taboo_words_blocked(self):
         result = self.submit(
@@ -228,53 +237,65 @@ class TestReviews(unittest.TestCase):
     # Warnings, suspension and VIP demotion
 
     def test_first_violation_issues_warning(self):
-        result = self.submit(comment="spam scam trash")
+        result = self.submit(comment=BLOCKED)
         user = self.store.get_user(self.email)
 
         self.assertFalse(result["accepted"])
         self.assertEqual(user["warnings"], 1)
         self.assertFalse(user.get("suspended", False))
 
-    def test_second_violation_suspends_registered_user(self):
-        self.submit(comment="spam scam trash")
-        result = self.submit(comment="spam scam trash")
+
+    def test_third_violation_suspends_registered_user(self):
+        # Spec: an RC with MORE than 2 warnings (the 3rd) is suspended.
+        self.submit(comment=BLOCKED)
+        second = self.submit(comment=BLOCKED)
+        self.assertFalse(second["suspended"])
+        self.assertFalse(self.store.get_user(self.email).get("suspended", False))
+
+        result = self.submit(comment=BLOCKED)
 
         user = self.store.get_user(self.email)
         self.assertTrue(result["suspended"])
         self.assertTrue(user["suspended"])
-        self.assertEqual(user["warnings"], 2)
+        self.assertEqual(user["warnings"], 3)
 
-    def test_vip_demoted_after_two_warnings(self):
+
+    def test_vip_demoted_after_more_than_two_warnings(self):
+        self.store.set_role(self.email, "VC")
+
+        self.submit(comment=BLOCKED)
+        second = self.submit(comment=BLOCKED)
+        self.assertFalse(second["demoted"])
+        result = self.submit(comment=BLOCKED)
+
         user = self.store.get_user(self.email)
-        user["role"] = "VC"
-
-        self.submit(comment="spam scam trash")
-        result = self.submit(comment="spam scam trash")
-
         self.assertTrue(result["demoted"])
         self.assertEqual(user["role"], "RC")
         self.assertEqual(user["warnings"], 0)
         self.assertFalse(user.get("suspended", False))
 
+
     def test_super_user_exempt_from_warning_penalty(self):
+        self.store.set_role(self.email, "SU")
+
+        result = self.submit(comment=BLOCKED)
+
         user = self.store.get_user(self.email)
-        user["role"] = "SU"
-
-        result = self.submit(comment="spam scam trash")
-
         self.assertFalse(result["accepted"])
         self.assertEqual(user.get("warnings", 0), 0)
         self.assertFalse(user.get("suspended", False))
         self.assertEqual(user["role"], "SU")
 
+
     def test_suspended_user_list(self):
-        self.submit(comment="spam scam trash")
-        self.submit(comment="spam scam trash")
+        for _ in range(3):
+            self.submit(comment=BLOCKED)
 
         suspended = self.reviews.suspended_users()
 
         self.assertEqual(len(suspended), 1)
         self.assertEqual(suspended[0]["email"], self.email)
+
 
     def test_account_reactivation(self):
         self.submit(comment="spam scam trash")
@@ -288,14 +309,15 @@ class TestReviews(unittest.TestCase):
         self.assertEqual(self.reviews.suspended_users(), [])
 
     def test_suspension_persistence(self):
-        self.submit(comment="spam scam trash")
-        self.submit(comment="spam scam trash")
+        for _ in range(3):
+            self.submit(comment=BLOCKED)
 
         reopened = Store(self.path)
         user = reopened.get_user(self.email)
 
         self.assertTrue(user["suspended"])
-        self.assertEqual(user["warnings"], 2)
+        self.assertEqual(user["warnings"], 3)
+
 
 class TestSUOrderLists(unittest.TestCase):
 

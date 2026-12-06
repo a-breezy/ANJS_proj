@@ -25,9 +25,9 @@ class BookTile(QFrame):
 
 
 class GuestBookCard(BookTile):
-    """Cover, title, author, price and a locked 'Sign in to buy' button."""
+    """Cover, title, author, price and an 'Add to cart' button (guests can buy)."""
 
-    sign_in_requested = Signal()
+    add_requested = Signal(object)  # Book
     reviews_requested = Signal(object)  # Book
 
     def __init__(self, book: Book) -> None:
@@ -42,8 +42,8 @@ class GuestBookCard(BookTile):
         col.addWidget(make_label(book.author, "author", wrap=True))
         col.addWidget(make_label(book.price_text, "price"))
         col.addSpacing(2)
-        buy = make_button("Sign in to buy", "outline", height=38, icon="lock", token="outline")
-        buy.clicked.connect(self.sign_in_requested)
+        buy = make_button("Add to cart", "primary", height=38)
+        buy.clicked.connect(lambda: self.add_requested.emit(book))
         col.addWidget(buy)
         rev = make_button("Reviews & Ratings", "small", height=32)
         rev.clicked.connect(lambda: self.reviews_requested.emit(book))
