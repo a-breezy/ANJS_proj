@@ -3,6 +3,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -112,6 +113,146 @@ class TestBookReviewSubmission(unittest.TestCase):
         self.assertEqual(
             self.dialog.service.rating_summary(self.book.id)[1], 0
         )
+
+
+
+class TestRegisteredBuyerReviews(unittest.TestCase):
+
+    setUpClass = classmethod(
+        TestBookReviewSubmission.setUpClass.__func__
+    )
+    submit = TestBookReviewSubmission.submit
+
+    def setUp(self):
+        TestBookReviewSubmission.setUp(self)
+        from gui.data import User
+
+        self.email = "buyer@example.com"
+        self.store.add_user({
+            "name": "Test Buyer",
+            "email": self.email,
+            "role": "RC",
+        })
+        self.session.sign_in(
+            User("Test Buyer", self.email, "RC")
+        )
+
+    def open_dialog(self, purchased=False):
+        if purchased:
+            self.store.add_order(self.email, [self.book.id])
+
+        self.dialog.close()
+        self.dialog = BookReviewsDialog(self.book, self.session)
+        self.addCleanup(self.dialog.close)
+
+    def labels(self):
+        from PySide6.QtWidgets import QLabel
+        return [x.text() for x in self.dialog.findChildren(QLabel)]
+
+    def test_verified_buyer_badge_displayed(self):
+        self.open_dialog(purchased=True)
+        self.assertIn(
+            "✓ Verified Buyer (2x weight)", self.labels()
+        )
+
+    def test_non_buyer_badge_not_displayed(self):
+        self.open_dialog()
+        self.assertNotIn(
+            "✓ Verified Buyer (2x weight)", self.labels()
+        )
+
+    def test_registered_review_author(self):
+        self.open_dialog()
+        self.submit("Enjoyable book")
+        reviews = self.dialog.service.reviews_for(self.book.id)
+        self.assertEqual(reviews[0]["author_name"], "Test Buyer")
+        self.assertEqual(reviews[0]["author_email"], self.email)
+
+    def test_purchased_book_review_verified(self):
+        self.open_dialog(purchased=True)
+        self.submit("Excellent book")
+        reviews = self.dialog.service.reviews_for(self.book.id)
+        self.assertTrue(reviews[0]["verified_buyer"])
+
+    def test_unpurchased_book_review_not_verified(self):
+        self.open_dialog()
+        self.submit("Interesting book")
+        reviews = self.dialog.service.reviews_for(self.book.id)
+        self.assertFalse(reviews[0]["verified_buyer"])
+
+
+
+    def test_updated_review_replaces_previous_review(self):
+        self.open_dialog()
+        self.submit("Original review")
+        self.submit("Updated review", 2)
+
+        reviews = self.dialog.service.reviews_for(self.book.id)
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual(reviews[0]["comment"], "Updated review")
+        self.assertEqual(reviews[0]["stars"], 3)
+
+    def test_replacement_updates_rating_display(self):
+        self.open_dialog()
+        self.submit("Excellent book")
+        self.submit("Changed my opinion", 4)
+
+        summary = self.dialog.summary_label.text()
+        self.assertIn("1.00", summary)
+        self.assertIn("(1 review;", summary)
+
+    def test_verified_buyer_weighted_rating_display(self):
+        self.open_dialog(purchased=True)
+        self.dialog.service.submit_review(
+            book_id=self.book.id,
+            author_name="Visitor",
+            author_email=None,
+            stars=2,
+            comment="Average experience",
+        )
+        self.submit("Excellent book")
+
+        summary = self.dialog.summary_label.text()
+        self.assertIn("4.00", summary)
+        self.assertIn("(2 reviews;", summary)
+
+
+
+    def test_registered_customer_suspended_after_three_violations(self):
+        self.open_dialog()
+        self.dialog.service.add_taboo_word("testforbidden")
+
+        with mock.patch("gui.review_dialog.QMessageBox.warning"):
+            for _ in range(3):
+                self.dialog.comment_box.setPlainText(
+                    "testforbidden " * 4
+                )
+                self.dialog._on_submit()
+
+        self.assertTrue(
+            self.store.get_user(self.email)["suspended"]
+        )
+        self.assertIsNone(self.session.user)
+
+    def test_vip_demotion_updates_session(self):
+        self.store.set_role(self.email, "VC")
+        self.session.sync_user_from_store()
+        self.open_dialog()
+        self.dialog.service.add_taboo_word("testforbidden")
+
+        self.assertEqual(self.session.user.role, "VC")
+
+        with mock.patch("gui.review_dialog.QMessageBox.warning"):
+            for _ in range(3):
+                self.dialog.comment_box.setPlainText(
+                    "testforbidden " * 4
+                )
+                self.dialog._on_submit()
+
+        self.assertEqual(
+            self.store.get_user(self.email)["role"], "RC"
+        )
+        self.assertEqual(self.session.user.role, "RC")
 
 
 if __name__ == "__main__":
