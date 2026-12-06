@@ -180,5 +180,41 @@ class TestRegisteredBuyerReviews(unittest.TestCase):
         self.assertFalse(reviews[0]["verified_buyer"])
 
 
+
+    def test_updated_review_replaces_previous_review(self):
+        self.open_dialog()
+        self.submit("Original review")
+        self.submit("Updated review", 2)
+
+        reviews = self.dialog.service.reviews_for(self.book.id)
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual(reviews[0]["comment"], "Updated review")
+        self.assertEqual(reviews[0]["stars"], 3)
+
+    def test_replacement_updates_rating_display(self):
+        self.open_dialog()
+        self.submit("Excellent book")
+        self.submit("Changed my opinion", 4)
+
+        summary = self.dialog.summary_label.text()
+        self.assertIn("1.00", summary)
+        self.assertIn("(1 review;", summary)
+
+    def test_verified_buyer_weighted_rating_display(self):
+        self.open_dialog(purchased=True)
+        self.dialog.service.submit_review(
+            book_id=self.book.id,
+            author_name="Visitor",
+            author_email=None,
+            stars=2,
+            comment="Average experience",
+        )
+        self.submit("Excellent book")
+
+        summary = self.dialog.summary_label.text()
+        self.assertIn("4.00", summary)
+        self.assertIn("(2 reviews;", summary)
+
+
 if __name__ == "__main__":
     unittest.main()
