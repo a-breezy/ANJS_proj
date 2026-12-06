@@ -64,5 +64,55 @@ class TestBookReviewSubmission(unittest.TestCase):
         self.assertIn("1 review", self.dialog.summary_label.text())
 
 
+
+    def test_empty_comment_rejected(self):
+        from unittest.mock import patch
+
+        self.dialog.comment_box.setPlainText("")
+        with patch("gui.review_dialog.QMessageBox.warning") as warning:
+            self.dialog._on_submit()
+            warning.assert_called_once()
+
+        self.assertEqual(
+            self.dialog.service.rating_summary(self.book.id)[1], 0
+        )
+
+    def test_whitespace_comment_rejected(self):
+        from unittest.mock import patch
+
+        self.dialog.comment_box.setPlainText("   ")
+        with patch("gui.review_dialog.QMessageBox.warning") as warning:
+            self.dialog._on_submit()
+            warning.assert_called_once()
+
+        self.assertEqual(
+            self.dialog.service.rating_summary(self.book.id)[1], 0
+        )
+
+    def test_taboo_word_filtered(self):
+        self.dialog.service.add_taboo_word("testforbidden")
+        self.submit("This book is testforbidden")
+        reviews = self.dialog.service.reviews_for(self.book.id)
+        self.assertEqual(len(reviews), 1)
+        self.assertNotIn("testforbidden", reviews[0]["comment"])
+        self.assertIn("*", reviews[0]["comment"])
+
+    def test_four_taboo_words_blocked(self):
+        from unittest.mock import patch
+
+        self.dialog.service.add_taboo_word("testforbidden")
+        self.dialog.comment_box.setPlainText(
+            "testforbidden testforbidden testforbidden testforbidden"
+        )
+
+        with patch("gui.review_dialog.QMessageBox.warning") as warning:
+            self.dialog._on_submit()
+            warning.assert_called_once()
+
+        self.assertEqual(
+            self.dialog.service.rating_summary(self.book.id)[1], 0
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
