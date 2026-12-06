@@ -82,6 +82,32 @@ class Store:
         templates.append([float(x) for x in features])
         self._save()
 
+    
+    def set_face_templates(self, email: str, templates: list[list[float]]) -> None:
+        """Save a new set of face scans for an account."""
+        record = self.get_user(email)
+
+        if record is None:
+            raise ValueError("Account not found.")
+
+        if not 1 <= len(templates) <= 4:
+            raise ValueError("You need between 1 and 4 face scans.")
+
+        for features in templates:
+            if len(features) != 128 or not all(
+                isinstance(x, (int, float))
+                and not isinstance(x, bool)
+                and math.isfinite(x)
+                for x in features
+            ):
+                raise ValueError("Invalid face features.")
+
+        record["face_templates"] = [
+            [float(x) for x in features]
+            for features in templates
+        ]
+        self._save()
+
     def remove_face_templates(self, email: str) -> None:
         """Remove saved face scans from an account."""
         record = self.get_user(email)
