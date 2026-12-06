@@ -3,6 +3,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -214,6 +215,44 @@ class TestRegisteredBuyerReviews(unittest.TestCase):
         summary = self.dialog.summary_label.text()
         self.assertIn("4.00", summary)
         self.assertIn("(2 reviews;", summary)
+
+
+
+    def test_registered_customer_suspended_after_three_violations(self):
+        self.open_dialog()
+        self.dialog.service.add_taboo_word("testforbidden")
+
+        with mock.patch("gui.review_dialog.QMessageBox.warning"):
+            for _ in range(3):
+                self.dialog.comment_box.setPlainText(
+                    "testforbidden " * 4
+                )
+                self.dialog._on_submit()
+
+        self.assertTrue(
+            self.store.get_user(self.email)["suspended"]
+        )
+        self.assertIsNone(self.session.user)
+
+    def test_vip_demotion_updates_session(self):
+        self.store.set_role(self.email, "VC")
+        self.session.sync_user_from_store()
+        self.open_dialog()
+        self.dialog.service.add_taboo_word("testforbidden")
+
+        self.assertEqual(self.session.user.role, "VC")
+
+        with mock.patch("gui.review_dialog.QMessageBox.warning"):
+            for _ in range(3):
+                self.dialog.comment_box.setPlainText(
+                    "testforbidden " * 4
+                )
+                self.dialog._on_submit()
+
+        self.assertEqual(
+            self.store.get_user(self.email)["role"], "RC"
+        )
+        self.assertEqual(self.session.user.role, "RC")
 
 
 if __name__ == "__main__":
