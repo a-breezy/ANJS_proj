@@ -438,6 +438,8 @@ class SeedTests(Sandbox):
         seed_demo_data.seed(self.store, today=TODAY)  # and it can be added again
 
     def test_remove_leaves_real_orders_made_in_between(self):
+        # Customers pay from their balance; going below $0 suspends the account.
+        self.store.update_user("rita@example.com", lambda u: u.update(balance=500.0))
         self.seed()
         real = self.store.add_order("rita@example.com", [3])
         seed_demo_data.remove(self.store)
