@@ -65,6 +65,7 @@ class StoreCheckoutTests(unittest.TestCase):
         self.path = Path(self._tmp.name) / "store.json"
         self.store = Store(self.path)
         auth.register(self.store, "Jane Doe", "jane@example.com", "correct horse")
+        self.store.update_user("jane@example.com", lambda r: r.__setitem__("balance", 10000.0))
 
     def checkout_info(self, address=NYC):
         return {"shipping_address": address, "billing_address": address, "payment_card": _card()}
@@ -137,6 +138,10 @@ class StoreCheckoutTests(unittest.TestCase):
 
         other = Store(Path(self._tmp.name) / "b.json")
         auth.register(other, "Sam", "sam@example.com", "correct horse")
+        other.update_user(
+            "sam@example.com",
+            lambda user: user.__setitem__("balance", 1000.0)
+        )
         other.add_order("sam@example.com", [3, 8, 4, 4], self.checkout_info())  # 64+58.75+33 = 155.75
         other.add_order("sam@example.com", [2, 7], self.checkout_info())  # +35.5 = 191.25; taxed ~208
         self.assertEqual(other.get_user("sam@example.com")["total_spent"], 191.25)

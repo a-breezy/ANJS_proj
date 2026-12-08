@@ -219,12 +219,16 @@ class SuperUserModerationDialog(QDialog):
         # Tab 3: Suspended Users
         susp_tab = QWidget()
         susp_col = QVBoxLayout(susp_tab)
-        susp_col.addWidget(make_label("Suspended Accounts (more than 2 warnings as RC)", "muted"))
+        susp_col.addWidget(make_label("Suspended accounts — deposit must leave balance above $0.00", "muted", wrap=True))
         self.susp_list = QListWidget()
         susp_col.addWidget(self.susp_list)
-        unsusp_btn = make_button("Reactivate Selected Account", "primary", height=36)
-        unsusp_btn.clicked.connect(self._unsuspend_selected)
-        susp_col.addWidget(unsusp_btn)
+        susp_col.addWidget(make_label("Deposit ($)", "field"))
+        self.deposit_input = QLineEdit()
+        self.deposit_input.setPlaceholderText("Example: 25.00")
+        susp_col.addWidget(self.deposit_input)
+        deposit_btn = make_button("Deposit and Reactivate", "primary", height=36)
+        deposit_btn.clicked.connect(self._deposit_selected)
+        susp_col.addWidget(deposit_btn)
         tabs.addTab(susp_tab, "Suspended Users")
 
         # Tab 4: Accounts (make or remove super-users, create a new one)
@@ -299,7 +303,9 @@ class SuperUserModerationDialog(QDialog):
             self.susp_list.addItem("No suspended accounts.")
         else:
             for u in suspended:
-                self.susp_list.addItem(f"{u['email']} ({u['name']})")
+                self.susp_list.addItem(
+                    f"{u['email']} ({u['name']}) — Balance: ${float(u.get('balance', 0.0)):.2f}"
+                )
 
         self.account_list.clear()
         try:
@@ -375,10 +381,26 @@ class SuperUserModerationDialog(QDialog):
         if item and self.service.remove_taboo_word(item.text()):
             self._refresh_all()
 
-    def _unsuspend_selected(self) -> None:
+    def _deposit_selected(self) -> None:
         item = self.susp_list.currentItem()
         if not item or " (" not in item.text():
+            QMessageBox.warning(self, "Select account", "Select a suspended account first.")
+            return
+        admin = self.session.user
+        if admin is None or not admin.is_admin:
+            QMessageBox.warning(self, "Access denied", "Only a Super-User can make deposits.")
             return
         email = item.text().split(" (", 1)[0]
-        self.service.unsuspend_user(email)
+        try:
+            new_balance = self.service.deposit_and_reactivate(
+                admin.email, email, self.deposit_input.text().strip()
+            )
+        except (ValueError, PermissionError) as error:
+            QMessageBox.warning(self, "Deposit rejected", str(error))
+            return
+        self.deposit_input.clear()
         self._refresh_all()
+        QMessageBox.information(
+            self, "Account reactivated",
+            f"{email} is active again. New balance: ${new_balance:.2f}"
+        )

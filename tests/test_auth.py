@@ -92,6 +92,7 @@ class AuthAccountChangeTests(unittest.TestCase):
             auth.change_password(self.store, "sam@example.com", PASSWORD, "short")
 
     def test_change_email_success_moves_orders(self):
+        self.store.update_user("sam@example.com", lambda r: r.__setitem__("balance", 100.0))
         self.store.add_order("sam@example.com", [1])
         user = auth.change_email(self.store, "sam@example.com", PASSWORD, "  New@Example.com ")
         self.assertEqual(user.email, "new@example.com")

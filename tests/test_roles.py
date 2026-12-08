@@ -168,6 +168,7 @@ class TestRolePropagation(unittest.TestCase):
         })
 
         self.book = min(BOOKS, key=lambda b: b.price)
+        self.store.update_user(self.email, lambda r: r.__setitem__("balance", 10000.0))  # fixture funds
         self.session.sign_in(
             User("Test Customer", self.email, "RC")
         )

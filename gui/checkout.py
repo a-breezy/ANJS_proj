@@ -14,6 +14,23 @@ from .tax import tax_for_zip
 VIP_DISCOUNT = Decimal("0.10")
 _CENT = Decimal("0.01")
 
+# Demo rates and approximate transit times, not live carrier estimates.
+# Shipping is left untaxed in this prototype; tax continues to apply to books.
+SHIPPING_OPTIONS = {
+    "standard": ("Standard", "5-7 business days", Decimal("0.00")),
+    "express": ("Express", "2-3 business days", Decimal("5.99")),
+    "priority": ("Priority", "1 business day", Decimal("12.99")),
+}
+
+
+def shipping_option(method: str) -> tuple[str, str, Decimal]:
+    """Return (name, ETA, fee) or reject an unknown delivery option."""
+    try:
+        return SHIPPING_OPTIONS[method]
+    except (KeyError, TypeError):
+        raise ValueError(f"Unknown shipping method: {method!r}") from None
+
+
 
 def money(value) -> Decimal:
     return Decimal(str(value)).quantize(_CENT, rounding=ROUND_HALF_UP)
@@ -37,9 +54,13 @@ class Quote:
     tax_amount: Decimal
     tax_note: str
     grand_total: Decimal
+    shipping_method: str = "standard"
+    shipping_fee: Decimal = Decimal("0.00")
 
 
-def quote(books: list[Book], role: str, billing_zip: str) -> Quote:
+def quote(
+    books: list[Book], role: str, billing_zip: str, shipping_method: str = "standard"
+) -> Quote:
     """Price ``books`` for a user with ``role``, taxed by the billing ZIP.
 
     The VIP (VC) discount comes off first and tax applies to what is left."""
@@ -49,7 +70,11 @@ def quote(books: list[Book], role: str, billing_zip: str) -> Quote:
     taxable = subtotal - discount
     tax = tax_for_zip(billing_zip)
     tax_amount = money(taxable * tax.rate) if tax.rate is not None else Decimal("0.00")
-    return Quote(lines, subtotal, discount, taxable, tax.rate, tax_amount, tax.note, taxable + tax_amount)
+    _, _, shipping_fee = shipping_option(shipping_method)
+    return Quote(
+        lines, subtotal, discount, taxable, tax.rate, tax_amount, tax.note,
+        taxable + tax_amount + shipping_fee, shipping_method, shipping_fee,
+    )
 
 
 @dataclass(frozen=True)
@@ -64,6 +89,8 @@ class ReceiptOrder(Order):
     shipping_address: dict | None = field(default=None, compare=False)
     billing_address: dict | None = field(default=None, compare=False)
     payment_card: dict | None = field(default=None, compare=False)
+    shipping_method: str | None = None
+    shipping_fee: float = 0.0
 
     @classmethod
     def from_record(cls, record: dict) -> "ReceiptOrder":
@@ -75,6 +102,7 @@ class ReceiptOrder(Order):
             record.get("tax_note", ""), record.get("grand_total"),
             record.get("shipping_address"), record.get("billing_address"),
             record.get("payment_card"),
+            record.get("shipping_method"), record.get("shipping_fee", 0.0),
         )
 
     @property

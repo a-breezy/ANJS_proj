@@ -24,6 +24,7 @@ class TestStore(unittest.TestCase):
         })
 
         self.book = min(BOOKS, key=lambda book: book.price)
+        self.store.update_user(self.email, lambda r: r.__setitem__("balance", 10000.0))  # fixture funds
 
     def test_new_customer_has_registered_role(self):
         user = self.store.get_user(self.email)

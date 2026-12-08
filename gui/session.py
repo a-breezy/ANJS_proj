@@ -121,6 +121,7 @@ class Session(QObject):
         billing_address: dict | None = None,
         payment_card: dict | None = None,
         contact_email: str | None = None,
+        shipping_method: str = "standard",
     ) -> Order | None:
         """Place the order for the cart and clear it.
 
@@ -134,6 +135,14 @@ class Session(QObject):
             raise PermissionError(SU_NO_SHOPPING)
         if not self.cart:
             return None
+        
+        # Prevent suspended customers from checking out again.
+        if self.user is not None and not self.user.is_visitor:
+            record = self.store.get_user(self.user.email)
+            if record is None or record.get("suspended", False):
+                self.sign_out()
+                return None
+            
         if self.user is None or self.user.is_visitor:
             if not contact_email:
                 return None
@@ -145,6 +154,7 @@ class Session(QObject):
                         "shipping_address": shipping_address,
                         "billing_address": billing_address,
                         "payment_card": payment_card,
+                        "shipping_method": shipping_method,
                     },
                 )
             )
@@ -153,17 +163,25 @@ class Session(QObject):
             return order
 
         details = None
-        if shipping_address or billing_address or payment_card:
+        if shipping_address or billing_address or payment_card or shipping_method != "standard":
             details = {
                 "shipping_address": shipping_address,
                 "billing_address": billing_address,
                 "payment_card": payment_card,
+                "shipping_method": shipping_method,
             }
         order = ReceiptOrder.from_record(
             self.store.add_order(self.user.email, [book.id for book in self.cart], details)
         )
 
         updated_user = self.store.get_user(self.user.email)
+
+        # The purchase was recorded, but an overdraft may have
+        # suspended the customer. End their session immediately.
+        if updated_user is not None and updated_user.get("suspended", False):
+            self.sign_out()
+            return order
+
         if updated_user is not None and updated_user["role"] != self.user.role:
             self.user = User(name=self.user.name, email=self.user.email, role=updated_user["role"])
             self.user_changed.emit()

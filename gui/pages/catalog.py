@@ -113,6 +113,7 @@ class BookGrid(QWidget):
         self._factory = factory
         self._cards: list[QWidget] = []
         self._columns = columns_for(0)
+        self._available_width: int | None = None
         self._grid = QGridLayout(self)
         self._grid.setContentsMargins(0, 0, 0, 0)
         self._grid.setSpacing(12)
@@ -136,12 +137,24 @@ class BookGrid(QWidget):
         self._cards = [self._factory(book) for book in books]
         self._place()
 
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        columns = columns_for(self.width())
+    
+    def set_available_width(self, width: int) -> None:
+        """Reflow based on the space available in the Home page."""
+        self._available_width = max(0, width)
+        self._update_columns(self._available_width)
+
+    def _update_columns(self, width: int) -> None:
+        columns = columns_for(width)
         if columns != self._columns:
             self._columns = columns
             self._place()
+            self.updateGeometry()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._available_width is None:
+            self._update_columns(self.width())
+
 
     def _place(self) -> None:
         for card in self._cards:

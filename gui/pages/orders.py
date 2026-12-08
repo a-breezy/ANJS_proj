@@ -5,6 +5,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
 
 from .. import data
+from ..checkout import shipping_option
 from ..session import Session
 from ..widgets import Page, ProgressBar, SegmentedControl, make_button, make_label, scroll_column
 
@@ -24,6 +25,18 @@ def order_total_text(order) -> str:
         return f"Total ${order.total:.2f}"
     tax = getattr(order, "tax_amount", None) or 0.0
     return f"Total ${grand:.2f} (incl. ${tax:.2f} tax)" if tax else f"Total ${grand:.2f} (no sales tax)"
+
+
+def order_shipping_text(order) -> str:
+    """Optional shipping speed; old orders have no shipping method."""
+    method = getattr(order, "shipping_method", None)
+    if not method:
+        return ""
+    try:
+        label, estimate, _ = shipping_option(method)
+    except ValueError:
+        return ""
+    return f" · {label} shipping ({estimate})"
 
 
 class OrderStatusCard(QFrame):
@@ -57,7 +70,10 @@ class OrderStatusCard(QFrame):
         self.title.setText(f"Order #{order.number}: {order.status}")
         books = order.books
         count = f"{len(books)} book" + ("" if len(books) == 1 else "s")
-        self.detail.setText(f"Placed {order.placed_text} · {count} · {order_total_text(order)}")
+        self.detail.setText(
+            f"Placed {order.placed_text} · {count} · "
+            f"{order_total_text(order)}{order_shipping_text(order)}"
+        )
         self.progress.set_value(order.progress)
 
 
@@ -75,7 +91,10 @@ class HistoryRow(QFrame):
         text.setSpacing(0)
         text.addWidget(make_label(book.title, "book", wrap=True))
         text.addWidget(make_label(book.author, "author"))
-        text.addWidget(make_label(f"Order #{order.number} · {order.placed_text} · {order_total_text(order)}", "author"))
+        text.addWidget(make_label(
+            f"Order #{order.number} · {order.placed_text} · "
+            f"{order_total_text(order)}{order_shipping_text(order)}", "author"
+        ))
         row.addLayout(text, 1)
         row.addWidget(make_label(book.price_text, "price"))
         row.addSpacing(6)

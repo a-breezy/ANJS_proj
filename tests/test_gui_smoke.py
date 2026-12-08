@@ -163,11 +163,25 @@ class GuiSmokeTests(unittest.TestCase):
     def test_breakpoints(self) -> None:
         self.assertEqual([columns_for(w) for w in (360, 539, 540, 759, 760, 1400)], [2, 2, 3, 3, 4, 4])
 
+    
     def test_grid_columns_follow_window_width(self) -> None:
         for width, columns in ((400, 2), (640, 3), (1100, 4)):
             self.win.resize(width, 800)
             QTest.qWait(50)
-            self.assertEqual(self.home.grid.columns, columns, f"window width {width}")
+
+            print(
+                f"\nRequested: {width}, "
+                f"Window: {self.win.width()}, "
+                f"Home: {self.home.width()}, "
+                f"Grid: {self.home.grid.width()}, "
+                f"Columns: {self.home.grid.columns}"
+            )
+
+            self.assertEqual(
+                self.home.grid.columns,
+                columns,
+                f"window width {width}"
+            )
 
     # --- accounts ---------------------------------------------------------
     def test_sign_in_buttons_open_login_and_back_returns(self) -> None:
@@ -248,6 +262,7 @@ class GuiSmokeTests(unittest.TestCase):
 
     def test_checkout_creates_tracked_order_and_history(self) -> None:
         self.sign_up()
+        self.store.update_user("jane.doe@example.com", lambda r: r.__setitem__("balance", 10000.0))
         self.win.session.add_to_cart(SAMPLE_BOOKS[0])
         self.win.session.add_to_cart(SAMPLE_BOOKS[2])
         self.win.shell.show_tab("cart")

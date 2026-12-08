@@ -7,11 +7,11 @@ from __future__ import annotations
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLineEdit, QRadioButton, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLineEdit, QRadioButton, QVBoxLayout, QWidget,
 )
 
 from .. import auth, billing
-from ..checkout import Quote, quote
+from ..checkout import Quote, SHIPPING_OPTIONS, quote, shipping_option
 from ..session import Session
 from ..widgets import make_button, make_label, scroll_column
 
@@ -114,6 +114,15 @@ class CheckoutDetailsPage(QWidget):
         self.shipping_error = _error_label()
         col.addWidget(self.shipping_error)
 
+        col.addWidget(make_label("Delivery speed", "h3"))
+        self.shipping_method = QComboBox()
+        self.shipping_method.setMinimumHeight(44)
+        for code, (label, estimate, fee) in SHIPPING_OPTIONS.items():
+            cost = "Free" if fee == 0 else f"${fee:.2f}"
+            self.shipping_method.addItem(f"{label} - {estimate} - {cost}", code)
+        col.addWidget(self.shipping_method)
+        col.addWidget(make_label("Delivery times are estimates, not guaranteed dates.", "caption"))
+
         col.addWidget(make_label("Billing address", "h3"))
         self.same_as_shipping = QCheckBox("Same as shipping")
         self.same_as_shipping.setChecked(True)
@@ -180,6 +189,7 @@ class CheckoutDetailsPage(QWidget):
         """Start clean and prefill from the signed-in user's saved profile."""
         self._entered_card = None
         self._save_entered = False
+        self.shipping_method.setCurrentIndex(0)
         for edit in self.findChildren(QLineEdit):
             edit.clear()
         for box in (self.save_addresses, self.save_card):
@@ -298,6 +308,7 @@ class CheckoutDetailsPage(QWidget):
             "shipping_address": shipping,
             "billing_address": billing_address,
             "payment_card": card,
+            "shipping_method": self.shipping_method.currentData(),
             "save_addresses": not self.is_guest and self.save_addresses.isChecked(),
             "save_card": not self.is_guest
             and ((new_card and self.save_card.isChecked())
@@ -388,7 +399,10 @@ class CheckoutConfirmPage(QWidget):
         user = self.session.user
         role = "VS" if user is None or user.is_visitor else user.role
         zip_code = billing.zip5(self._details["billing_address"])
-        self._quote = quote(list(self.session.cart), role, zip_code)
+        self._quote = quote(
+            list(self.session.cart), role, zip_code,
+            self._details.get("shipping_method", "standard"),
+        )
         self._render()
 
     def _row(self, left: str, right: str, role: str | None = None) -> None:
@@ -421,6 +435,9 @@ class CheckoutConfirmPage(QWidget):
         else:
             self._row("Sales tax", f"${q.tax_amount:.2f}")
             self.receipt.addWidget(make_label(q.tax_note, "caption", wrap=True))
+        label, estimate, _ = shipping_option(q.shipping_method)
+        cost = "Free" if q.shipping_fee == 0 else f"${q.shipping_fee:.2f}"
+        self._row(f"Shipping - {label} ({estimate})", cost)
         self._row("Total", f"${q.grand_total:.2f}", "h3")
         if details.get("contact_email"):
             self.receipt.addWidget(make_label("Receipt for", "h3"))
@@ -442,6 +459,7 @@ class CheckoutConfirmPage(QWidget):
             order = self.session.checkout(
                 details["shipping_address"], details["billing_address"], details["payment_card"],
                 details.get("contact_email"),
+                details.get("shipping_method", "standard"),
             )
         finally:
             self.placing = False
