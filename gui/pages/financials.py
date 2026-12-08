@@ -46,6 +46,11 @@ from ..widgets import Page, SegmentedControl, make_button, make_label, scroll_co
 from .catalog import HorizontalRow
 from .preferences import set_status
 
+TABLE_MIN_HEIGHT = 340
+# Room the rest of the Orders view needs (header, view switch, status chips,
+# buttons and hint), so the table can fill whatever height is left.
+ORDERS_CHROME_HEIGHT = 330
+
 VIEWS = [("overview", "Overview"), ("orders", "Orders"), ("insights", "AI insights")]
 AI_NOTE = "Only totals go to the model: no customer names or emails."
 
@@ -430,8 +435,7 @@ class FinancialsPage(Page):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(False)
-        self.table.setMinimumHeight(340)
-        self.table.setMaximumHeight(460)
+        self.table.setMinimumHeight(TABLE_MIN_HEIGHT)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         header.setStretchLastSection(False)
@@ -595,6 +599,8 @@ class FinancialsPage(Page):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        # Fill the window with orders instead of a short table above empty space.
+        self.table.setFixedHeight(max(TABLE_MIN_HEIGHT, self.height() - ORDERS_CHROME_HEIGHT))
         self._fit_columns()
 
     def showEvent(self, event) -> None:
