@@ -48,10 +48,10 @@ class TestModerationOrderLists(unittest.TestCase):
 
     def test_moderation_tabs(self):
         tabs = self.dialog.findChild(QTabWidget)
-        self.assertEqual(tabs.count(), 3)
+        self.assertEqual(tabs.count(), 4)
         self.assertEqual(
-            [tabs.tabText(i) for i in range(3)],
-            ["Order Lists", "Taboo Words", "Suspended Users"],
+            [tabs.tabText(i) for i in range(4)],
+            ["Order Lists", "Taboo Words", "Suspended Users", "Accounts"],
         )
 
     def test_empty_to_order_list(self):

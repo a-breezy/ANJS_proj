@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QScrollArea,
     QTabWidget,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import accounts_admin, auth
 from .data import Book
 from .reviews import ReviewService
 from .session import Session
@@ -225,6 +227,45 @@ class SuperUserModerationDialog(QDialog):
         susp_col.addWidget(unsusp_btn)
         tabs.addTab(susp_tab, "Suspended Users")
 
+        # Tab 4: Accounts (make or remove super-users, create a new one)
+        acct_tab = QWidget()
+        acct_col = QVBoxLayout(acct_tab)
+        acct_col.addWidget(make_label(
+            "Make a customer a super-user, or turn a super-user back into a registered customer.",
+            "muted", wrap=True,
+        ))
+        self.account_list = QListWidget()
+        acct_col.addWidget(self.account_list, 1)
+        role_row = QHBoxLayout()
+        self.make_su_btn = make_button("Make super-user", "primary", height=36)
+        self.make_su_btn.clicked.connect(self._make_su_selected)
+        self.remove_su_btn = make_button("Remove super-user role", "outline", height=36)
+        self.remove_su_btn.clicked.connect(self._remove_su_selected)
+        role_row.addWidget(self.make_su_btn)
+        role_row.addWidget(self.remove_su_btn)
+        role_row.addStretch()
+        acct_col.addLayout(role_row)
+
+        acct_col.addWidget(make_label("Create a super-user account", "h3"))
+        self.new_su_name = QLineEdit()
+        self.new_su_name.setPlaceholderText("Name")
+        self.new_su_email = QLineEdit()
+        self.new_su_email.setPlaceholderText("Email")
+        self.new_su_password = QLineEdit()
+        self.new_su_password.setPlaceholderText(f"Password (at least {auth.MIN_PASSWORD} characters)")
+        self.new_su_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.new_su_confirm = QLineEdit()
+        self.new_su_confirm.setPlaceholderText("Re-enter password")
+        self.new_su_confirm.setEchoMode(QLineEdit.EchoMode.Password)
+        for field in (self.new_su_name, self.new_su_email, self.new_su_password, self.new_su_confirm):
+            acct_col.addWidget(field)
+        create_btn = make_button("Create super-user", "primary", height=36)
+        create_btn.clicked.connect(self._create_su)
+        acct_col.addWidget(create_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.account_status = make_label("", "muted", wrap=True)
+        acct_col.addWidget(self.account_status)
+        tabs.addTab(acct_tab, "Accounts")
+
         close_btn = make_button("Close", "outline", height=40)
         close_btn.clicked.connect(self.accept)
         root.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignRight)
@@ -259,6 +300,70 @@ class SuperUserModerationDialog(QDialog):
         else:
             for u in suspended:
                 self.susp_list.addItem(f"{u['email']} ({u['name']})")
+
+        self.account_list.clear()
+        try:
+            accounts = accounts_admin.list_accounts(self.session.store, self.session.user)
+        except PermissionError:
+            accounts = []
+        for a in accounts:
+            role = accounts_admin.ROLE_NAMES.get(a["role"], a["role"])
+            note = " — suspended" if a["suspended"] else ""
+            item = QListWidgetItem(f"{a['name']} <{a['email']}> · {role}{note}")
+            item.setData(Qt.ItemDataRole.UserRole, a["email"])
+            self.account_list.addItem(item)
+
+    # --- accounts -----------------------------------------------------------
+    def _selected_email(self) -> str | None:
+        item = self.account_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def _account_status(self, text: str, ok: bool) -> None:
+        self.account_status.setProperty("role", "muted" if ok else "error")
+        self.account_status.setText(text)
+        self.account_status.style().unpolish(self.account_status)
+        self.account_status.style().polish(self.account_status)
+
+    def _account_result(self, action, *args, done: str) -> bool:
+        try:
+            action(self.session.store, self.session.user, *args)
+        except (PermissionError, ValueError) as exc:  # auth.AuthError is a ValueError
+            self._refresh_all()
+            self._account_status(str(exc), ok=False)
+            return False
+        self._refresh_all()
+        self._account_status(done, ok=True)
+        return True
+
+    def _make_su_selected(self) -> None:
+        email = self._selected_email()
+        if email is None:
+            return self._account_status("Select an account first.", ok=False)
+        answer = QMessageBox.question(
+            self, "Make super-user",
+            f"Give {email} full super-user access (books, accounts, moderation and financial reports)?",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._account_result(accounts_admin.make_super_user, email, done=f"{email} is now a super-user.")
+
+    def _remove_su_selected(self) -> None:
+        email = self._selected_email()
+        if email is None:
+            return self._account_status("Select an account first.", ok=False)
+        self._account_result(accounts_admin.remove_super_user, email, done=f"{email} is now a registered customer.")
+
+    def _create_su(self) -> None:
+        if self.new_su_password.text() != self.new_su_confirm.text():
+            return self._account_status("The passwords don't match.", ok=False)
+        email = self.new_su_email.text().strip().lower()
+        ok = self._account_result(
+            accounts_admin.create_super_user,
+            self.new_su_name.text(), self.new_su_email.text(), self.new_su_password.text(),
+            done=f"Super-user account created for {email}. They can sign in now.",
+        )
+        if ok:
+            for field in (self.new_su_name, self.new_su_email, self.new_su_password, self.new_su_confirm):
+                field.clear()
 
     def _add_word(self) -> None:
         if self.service.add_taboo_word(self.word_input.text()):

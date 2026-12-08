@@ -13,6 +13,7 @@ class Session(QObject):
     user_changed = Signal()
     cart_changed = Signal()
     orders_changed = Signal()
+    catalog_changed = Signal()  # an SU added a book (see gui.catalog_admin)
 
     def __init__(self, store: Store | None = None) -> None:
         super().__init__()
@@ -35,6 +36,14 @@ class Session(QObject):
         self.user_changed.emit()
         self.cart_changed.emit()
         self.orders_changed.emit()
+
+    def add_book(self, fields: dict) -> Book:
+        """Add a book as the signed-in SU (PermissionError for anyone else) and tell the pages."""
+        from . import catalog_admin
+
+        book = catalog_admin.add_book(self.user, fields)
+        self.catalog_changed.emit()
+        return book
 
     def sync_user_from_store(self) -> None:
         """Refresh active user role or sign out immediately if suspended."""

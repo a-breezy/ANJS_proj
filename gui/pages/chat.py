@@ -13,7 +13,7 @@ import threading
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
-from .. import chat_actions, data, llm
+from .. import catalog_admin, chat_actions, data, llm
 from ..session import Session
 from ..widgets import Page, make_button, make_label, scroll_column
 
@@ -76,7 +76,14 @@ class Bubble(QWidget):
         self.label.setText(text)
 
 
+def _strip_all(text: str, streaming: bool = False) -> str:
+    """The reply without any action lines (cart or add-book), as the user should see it."""
+    return catalog_admin.strip_markers(chat_actions.strip_markers(text, streaming), streaming)
+
+
 class ChatPage(Page):
+    book_draft_ready = Signal(dict)  # SU only: the assistant has every detail for Add book
+
     def __init__(self, session: Session) -> None:
         super().__init__()
         self.session = session
@@ -256,7 +263,7 @@ class ChatPage(Page):
         if request_id != self._request_id or self._pending is None:
             return
         self._reply += piece
-        self._pending.set_text(chat_actions.strip_markers(self._reply, streaming=True))
+        self._pending.set_text(_strip_all(self._reply, streaming=True))
         self._scroll_to_end()
 
     def _on_failed(self, request_id: int, message: str) -> None:
@@ -290,7 +297,10 @@ class ChatPage(Page):
         The customer only sees what actually happened: confirmations come from the app,
         and a claim that the cart changed, with no request behind it, gets a warning.
         """
-        shown = chat_actions.strip_markers(raw)
+        shown = _strip_all(raw)
+        book_line = self._book_draft_line(raw)
+        if book_line:
+            shown = "\n\n".join(part for part in [shown, book_line] if part)
         args = chat_actions.extract_add_requests(raw)
         if args:
             lines, _added = chat_actions.run_model_markers(self.session, args)
@@ -298,3 +308,30 @@ class ChatPage(Page):
         if chat_actions.claims_cart_change(shown):
             return f"{shown}\n\n{chat_actions.NOT_ADDED_WARNING}"
         return shown
+
+    def _book_draft_line(self, raw: str) -> str:
+        """Check the assistant's add-book draft (SU only) and say what happens next.
+
+        A complete, valid draft fills in the Add book form; otherwise the app asks
+        for what is missing, so a book is never added with a required field left out."""
+        user = self.session.user
+        if user is None or not user.can_manage_books:
+            return ""
+        draft = catalog_admin.extract_draft(raw)
+        if draft is None:
+            return ""
+        missing = catalog_admin.missing_fields(draft)
+        if missing:
+            return catalog_admin.missing_message(missing)
+        try:
+            fields = catalog_admin.clean_book(draft)
+        except catalog_admin.BookFormError as exc:
+            return "Some details need fixing before I can fill in the form: " + str(exc)
+        existing = catalog_admin.find_duplicate(fields["title"], fields["author"])
+        if existing is not None:
+            return f"“{existing.title}” by {existing.author} is already in the catalogue, so I didn't fill in the form."
+        self.book_draft_ready.emit(draft)
+        return (
+            f"I've filled in the **Add book** form for “{fields['title']}” by {fields['author']} "
+            f"({fields['category']}, ${fields['price']:.2f}). Check it there and press **Add book** to save it."
+        )

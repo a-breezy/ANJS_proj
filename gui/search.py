@@ -50,6 +50,9 @@ class CatalogIndex:
             if len(word) > 2
         })
 
+    def close(self) -> None:
+        self._db.close()
+
     def search(self, query: str, limit: int = 50) -> list[Book]:
         words = _words(query)
         if not words:
@@ -90,3 +93,11 @@ def catalog_index() -> CatalogIndex:
 
         _index = CatalogIndex(BOOKS)
     return _index
+
+
+def reset_index() -> None:
+    """Forget the index so the next search rebuilds it (after a book is added)."""
+    global _index
+    if _index is not None:
+        _index.close()
+    _index = None

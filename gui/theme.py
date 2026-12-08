@@ -263,6 +263,14 @@ QLineEdit { background: $field; color: $text; border: 1.5px solid $field_border;
             padding: 0 16px; font-size: 15px; selection-background-color: $link; selection-color: $bg;
             placeholder-text-color: $muted; }
 QLineEdit:focus { border: 1.5px solid $link; }
+QComboBox[role="field"] { background: $field; color: $text; border: 1.5px solid $field_border; border-radius: 22px;
+                          padding: 0 12px 0 16px; font-size: 15px; }
+QComboBox[role="field"]:focus { border: 1.5px solid $link; }
+QComboBox[role="field"] QLineEdit { background: transparent; border: none; border-radius: 0; padding: 0; }
+QComboBox[role="field"] QAbstractItemView { background: $surface; color: $text; selection-background-color: $field_border; }
+QPlainTextEdit[role="field"] { background: $field; color: $text; border: 1.5px solid $field_border; border-radius: 14px;
+                               padding: 8px 10px; font-size: 15px; selection-background-color: $link; selection-color: $bg; }
+QPlainTextEdit[role="field"]:focus { border: 1.5px solid $link; }
 
 QMenuBar { background: $nav_bg; color: $text; }
 QMenuBar::item:selected { background: $field_border; }

@@ -140,7 +140,7 @@ class AccountPage(Page):
         col.addSpacing(8)
         col.addWidget(make_label("Appearance", "field"))
         col.addWidget(ThemeSwitch())
-        self.su_btn = make_button("SU: Order Lists & Taboo Words", "primary", height=46)
+        self.su_btn = make_button("SU tools: orders, taboo words, accounts", "primary", height=46)
         self.su_btn.clicked.connect(lambda: SuperUserModerationDialog(self.session, self).exec())
         col.addWidget(self.su_btn)
         self.prefs_btn = make_button("AI preferences", "outline", height=46)
