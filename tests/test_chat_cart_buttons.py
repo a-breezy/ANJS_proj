@@ -89,7 +89,7 @@ class CartButtonTests(unittest.TestCase):
         button = self.add_buttons(bubble)[0]
         button.click()
         self.assertEqual(self.session.cart, [self.book])
-        self.assertEqual((button.text(), button.isEnabled()), ("In cart ✓", False))
+        self.assertEqual((button.text().startswith("In cart ✓"), button.isEnabled()), (True, False))
         button.click()  # disabled, but even a stray click must not duplicate
         self.assertEqual(len(self.session.cart), 1)
 

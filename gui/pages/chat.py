@@ -138,7 +138,7 @@ class Bubble(QWidget):
         in_cart = {b.id for b in self._session.cart}
         for book, button in self._buttons:
             done = book.id in in_cart
-            button.setText("In cart ✓" if done else f"Add to cart · {_short(book.title)} · {book.price_text}")
+            button.setText(f"In cart ✓ · {_short(book.title)}" if done else f"Add to cart · {_short(book.title)} · {book.price_text}")
             button.setEnabled(not done)
 
     def set_caption(self, caption: str) -> None:

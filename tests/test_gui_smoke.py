@@ -375,7 +375,7 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(len(buttons), 1)
         buttons[0].click()
         self.assertEqual([b.title for b in self.win.session.cart], ["The Quiet Orchard"])
-        self.assertEqual((buttons[0].text(), buttons[0].isEnabled()), ("In cart ✓", False))
+        self.assertEqual((buttons[0].text().startswith("In cart ✓"), buttons[0].isEnabled()), (True, False))
         self.assertFalse(chat.busy)
 
     def test_chat_reports_unknown_title_and_adds_nothing(self) -> None:
