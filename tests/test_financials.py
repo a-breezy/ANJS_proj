@@ -501,7 +501,7 @@ class AskReportTests(SmallShop):
         self.assertIn("Super-users don't shop", prompt)
         self.assertNotIn("[[add_to_cart", prompt)
         self.assertNotIn("Cart actions:", prompt)
-        self.assertIn("[[add_to_cart", llm.system_prompt(data.BOOKS, role="RC"))
+        self.assertIn("[[suggest", llm.system_prompt(data.BOOKS, role="RC"))
         self.assertIn("$125.00", llm.financial_answer("What was total revenue?", "SU", report))
 
     def test_prompt_keeps_only_recent_days(self):
@@ -613,12 +613,9 @@ class NoShoppingForSuTests(Sandbox):
 
     def test_chat_refuses_cart_actions_for_su(self):
         self.sign_in(SU)
-        reply, added = chat_actions.run_requests(self.session, chat_actions.explicit_add_request(
+        reply, books = chat_actions.offer_requests(self.session, chat_actions.explicit_add_request(
             f"add {data.BOOKS[0].title} to my cart", data.BOOKS))
-        self.assertEqual(added, 0)
-        self.assertEqual(reply, chat_actions.SU_REFUSAL)
-        lines, added = chat_actions.run_model_markers(self.session, [str(data.BOOKS[0].id)])
-        self.assertEqual((lines, added), ([chat_actions.SU_REFUSAL], 0))
+        self.assertEqual((reply, books), (chat_actions.SU_REFUSAL, []))
         self.assertEqual(self.session.cart, [])
 
     def test_chat_page_refuses_for_su_but_not_rc(self):
@@ -631,13 +628,16 @@ class NoShoppingForSuTests(Sandbox):
         self.sign_in(RC)
         chat.reset()
         chat.send(f"add {data.BOOKS[0].title} to my cart")
-        self.assertEqual(len(self.session.cart), 1)
+        self.assertEqual(self.session.cart, [])  # the chat never adds; a button does
+        bubble = chat.messages.itemAt(chat.messages.count() - 1).widget()
+        self.assertEqual(len(bubble.findChildren(QPushButton)), 2)  # Add to cart + View book
 
     def test_models_cart_marker_is_refused_for_su(self):
         self.sign_in(SU)
         chat = ChatPage(self.session)
-        text = chat._finish_reply(f"Sure! [[add_to_cart: {data.BOOKS[0].id}]]")
-        self.assertIn(chat_actions.SU_REFUSAL, text)
+        text, books = chat._finish_reply(f"Sure! [[suggest: {data.BOOKS[0].id}]]", with_books=True)
+        self.assertEqual(books, [])  # no buttons for a super-user
+        self.assertNotIn("[[", text)
         self.assertEqual(self.session.cart, [])
 
 

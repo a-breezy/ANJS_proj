@@ -15,7 +15,7 @@ os.environ.setdefault("ANJS_CATALOG", "sample")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from gui import auth, chat_actions, data, financials, llm, rag  # noqa: E402
 from gui.data import User  # noqa: E402
@@ -290,20 +290,21 @@ class ChatRoutingTests(Shop):
         self.assertEqual(chat._history, [])
 
     # --- existing action flows must still work, even when the words match a document ---------
-    def test_cart_request_to_the_model_still_adds_to_the_cart(self):
+    def test_cart_request_to_the_model_only_offers_a_button(self):
         chat = self.chat_as(RC)
-        model = FakeModel("Here you go. [[add_to_cart: 2]]")
+        model = FakeModel("Here you go. [[suggest: 2]]")
         bubble = self.ask(chat, "Sounds great, can you put it in my basket?", model)
-        self.assertEqual([b.id for b in self.session.cart], [2])
+        self.assertEqual(self.session.cart, [])
+        self.assertEqual(len([b for b in bubble.findChildren(QPushButton) if b.text().startswith("Add to cart")]), 1)
         self.assertEqual(bubble.caption.text(), rag.LLM_LABEL)
         self.assertIn("Cart actions:", model.calls[0]["messages"][0]["content"])
 
-    def test_explicit_cart_request_is_still_handled_by_the_app(self):
+    def test_explicit_cart_request_is_handled_by_the_app_with_a_button(self):
         chat = self.chat_as(RC)
         model = FakeModel("unused")
         self.ask(chat, f"add {data.BOOKS[0].title} to my cart", model)
         self.assertEqual(model.calls, [])
-        self.assertEqual(self.session.cart, [data.BOOKS[0]])
+        self.assertEqual(self.session.cart, [])
 
     def test_how_do_i_add_to_cart_is_a_question_for_the_documents(self):
         chat = self.chat_as(RC)

@@ -31,7 +31,7 @@ Taboo words in a comment are replaced with asterisks. A comment with more than 3
 Ollama running on your computer with the model installed. If it is not running, the chat shows the exact command to start it. Answers about store documents can still be shown without it.
 
 ## Can the assistant add a book to my cart?
-Yes, if you are a customer or a visitor. Type add, then the book's title, then to my cart. The app adds it and tells you. Super-users cannot shop.
+The assistant never changes your cart itself. Customers and visitors can type add, then the book's title, then to my cart, or just ask about a book. It shows the book with an Add to cart button, and the book goes in your cart only when you tap it. Super-users cannot shop.
 
 ## How do I change my email, password or saved card?
 Open the Account tab. Changing your email or password needs your current password.

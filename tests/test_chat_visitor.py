@@ -26,14 +26,19 @@ class VisitorChatTests(unittest.TestCase):
         self.session = Session(Store(Path(folder.name) / "store.json"))
         self.chat = chat_module.ChatPage(self.session)
 
-    def test_explicit_add_works_for_visitor(self):
+    def test_explicit_add_offers_a_button_for_visitor(self):
         self.chat.send(f"add {data.BOOKS[0].title} to my cart")
+        self.assertEqual(self.session.cart, [])
+        bubble = self.chat.messages.itemAt(self.chat.messages.count() - 1).widget()
+        button = next(b for b in bubble.findChildren(chat_module.QPushButton) if b.text().startswith("Add to cart"))
+        button.click()
         self.assertEqual(self.session.cart, [data.BOOKS[0]])
 
-    def test_model_marker_runs_for_visitor(self):
-        reply = self.chat._finish_reply(f"Try this one.\n[[add_to_cart: {data.BOOKS[0].id}]]")
-        self.assertEqual(self.session.cart, [data.BOOKS[0]])
-        self.assertNotIn("[[add_to_cart", reply)
+    def test_model_marker_only_suggests_for_visitor(self):
+        reply, books = self.chat._finish_reply(f"Try this one.\n[[suggest: {data.BOOKS[0].id}]]", with_books=True)
+        self.assertEqual(self.session.cart, [])
+        self.assertEqual(books, [data.BOOKS[0]])
+        self.assertNotIn("[[", reply)
 
     def test_visitor_prompt_has_cart_rules(self):
         prompt = llm.system_prompt(data.BOOKS, [], role="VS")

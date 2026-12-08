@@ -94,6 +94,7 @@ class AppShell(Page):
         self.add_book.assistant_requested.connect(self.ask_assistant)
         self.add_book.book_requested.connect(self.show_book)
         self.chat.book_draft_ready.connect(self.show_add_book)
+        self.chat.book_requested.connect(self.show_book)
         session.catalog_changed.connect(self.home.catalog_changed)
         session.user_changed.connect(self.chat.reset)
         session.user_changed.connect(self._sync_tabs)

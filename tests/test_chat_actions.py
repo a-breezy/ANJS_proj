@@ -32,24 +32,24 @@ class FakeSession:
 
 class MarkerTests(unittest.TestCase):
     def test_markers_are_hidden_from_the_reply(self) -> None:
-        raw = "Great pick! [[add_to_cart: 4]]"
+        raw = "Great pick! [[suggest: 4]]"
         self.assertEqual(ca.strip_markers(raw), "Great pick!")
 
     def test_half_written_marker_is_hidden_while_streaming(self) -> None:
         self.assertEqual(ca.strip_markers("Sure. [[add_to_c", streaming=True), "Sure.")
         self.assertEqual(ca.strip_markers("Sure. [[", streaming=True), "Sure.")
-        self.assertEqual(ca.strip_markers("Sure. [[add_to_cart: 4]]", streaming=True), "Sure.")
+        self.assertEqual(ca.strip_markers("Sure. [[suggest: 4]] [[add_to_cart: 4]]", streaming=True), "Sure.")
 
     def test_normal_brackets_are_kept(self) -> None:
         self.assertEqual(ca.strip_markers("See [id 4] for details", streaming=True), "See [id 4] for details")
 
     def test_extract_ids_and_titles_without_duplicates(self) -> None:
         raw = "ok [[add_to_cart: 4]] [[ADD_TO_CART: “Small Systems”]] [[add_to_cart: 4]]"
-        self.assertEqual(ca.extract_add_requests(raw), ["4", "Small Systems"])
+        self.assertEqual(ca.extract_suggestions(raw), ["4", "Small Systems"])
 
-    def test_extract_is_capped(self) -> None:
-        raw = " ".join(f"[[add_to_cart: {i}]]" for i in range(20))
-        self.assertEqual(len(ca.extract_add_requests(raw)), ca.MAX_ADDS_PER_REPLY)
+    def test_buttons_are_capped(self) -> None:
+        raw = " ".join(f"[[suggest: {b.id}]]" for b in data.BOOKS[:10])
+        self.assertEqual(len(ca.suggested_books(raw, data.BOOKS)), ca.MAX_BUTTONS)
 
     def test_claim_detection(self) -> None:
         self.assertTrue(ca.claims_cart_change("Done! I've added it to your cart."))
@@ -135,43 +135,62 @@ class ExplicitRequestTests(unittest.TestCase):
         self.assertEqual(result[0].books, [])
 
 
-class ApplyTests(unittest.TestCase):
-    def test_run_requests_adds_and_reports(self) -> None:
-        session = FakeSession()
-        text, added = ca.run_requests(session, ca.explicit_add_request("add Frankenstein to my cart", FindBookTests.BOOKS))
-        self.assertEqual(added, 1)
-        self.assertEqual([b.id for b in session.cart], [1])
-        self.assertIn("Added **Frankenstein", text)
-        self.assertIn("Your cart has 1 book", text)
+class OfferTests(unittest.TestCase):
+    """Explicit requests show a book and a button; the cart is never touched."""
 
-    def test_already_in_cart_is_not_added_twice(self) -> None:
+    def test_found_book_is_offered_not_added(self) -> None:
         session = FakeSession()
-        session.cart.append(FindBookTests.BOOKS[0])
-        text, added = ca.run_requests(session, ca.explicit_add_request("add Frankenstein to my cart", FindBookTests.BOOKS))
-        self.assertEqual(added, 0)
-        self.assertEqual(len(session.cart), 1)
-        self.assertIn("already in your cart", text)
+        text, books = ca.offer_requests(session, ca.explicit_add_request("add Frankenstein to my cart", FindBookTests.BOOKS))
+        self.assertEqual([b.id for b in books], [1])
+        self.assertEqual(session.cart, [])
+        self.assertIn("Add to cart", text)
 
-    def test_not_found_adds_nothing_and_says_so(self) -> None:
-        session = FakeSession()
-        text, added = ca.run_requests(session, ca.explicit_add_request("add Quantum Gardening to my cart", FindBookTests.BOOKS))
-        self.assertEqual((added, session.cart), (0, []))
+    def test_not_found_offers_nothing(self) -> None:
+        text, books = ca.offer_requests(FakeSession(), ca.explicit_add_request("add Quantum Gardening to my cart", FindBookTests.BOOKS))
+        self.assertEqual(books, [])
         self.assertIn("couldn't find", text)
 
-    def test_ambiguous_asks_which_one(self) -> None:
-        session = FakeSession()
-        text, added = ca.run_requests(session, ca.explicit_add_request("add great to my cart", FindBookTests.BOOKS))
-        self.assertEqual((added, session.cart), (0, []))
+    def test_ambiguous_offers_each_candidate(self) -> None:
+        text, books = ca.offer_requests(FakeSession(), ca.explicit_add_request("add great to my cart", FindBookTests.BOOKS))
+        self.assertGreater(len(books), 1)
         self.assertIn("more than one book", text)
 
-    def test_model_markers_use_catalog_ids(self) -> None:
-        session = FakeSession()
+    def test_question_about_the_assistant_is_not_a_request(self) -> None:
+        for q in ("Can the assistant add a book to my cart?", "Can you add a book to my cart?", "How does adding something to the cart work?"):
+            self.assertIsNone(ca.explicit_add_request(q, FindBookTests.BOOKS), q)
+        self.assertIsNotNone(ca.explicit_add_request("Can you add Frankenstein to my cart?", FindBookTests.BOOKS))
+
+    def test_su_gets_a_refusal_and_no_books(self) -> None:
+        class Su(FakeSession):
+            can_shop = False
+        text, books = ca.offer_requests(Su(), ca.explicit_add_request("add Frankenstein to my cart", FindBookTests.BOOKS))
+        self.assertEqual((text, books), (ca.SU_REFUSAL, []))
+
+
+class SuggestedBooksTests(unittest.TestCase):
+    def test_marker_ids_are_validated(self) -> None:
         first = data.BOOKS[0]
-        lines, added = ca.run_model_markers(session, [str(first.id), "999999"])
-        self.assertEqual(added, 1)
-        self.assertEqual([b.id for b in session.cart], [first.id])
-        self.assertTrue(any("Added" in line for line in lines))
-        self.assertTrue(any("couldn't find" in line for line in lines))
+        got = ca.suggested_books(f"Try it. [[suggest: {first.id}]] [[suggest: 999999]] [[suggest: Not A Real Book]]", data.BOOKS)
+        self.assertEqual(got, [first])
+
+    def test_legacy_marker_only_suggests(self) -> None:
+        self.assertEqual(ca.suggested_books("x [[add_to_cart: 2]]", data.BOOKS), [data.book_by_id(2)])
+
+    def test_exact_title_fallback(self) -> None:
+        book = data.book_by_id(2)
+        self.assertEqual(ca.suggested_books(f"You might enjoy “{book.title}” if you like that.", data.BOOKS), [book])
+
+    def test_fallback_has_no_false_positives(self) -> None:
+        books = FindBookTests.BOOKS
+        self.assertEqual(ca.suggested_books("Frankensteins are scary and the great outdoors is nice.", books), [])
+        self.assertEqual(ca.suggested_books("Nothing here.", books), [])
+
+    def test_cart_claims_are_removed(self) -> None:
+        text, removed = ca.remove_cart_claims("Great choice! I've added it to your cart. Enjoy!")
+        self.assertTrue(removed)
+        self.assertNotIn("cart", text)
+        self.assertIn("Enjoy!", text)
+        self.assertEqual(ca.remove_cart_claims("Open the Cart tab to check out."), ("Open the Cart tab to check out.", False))
 
 
 if __name__ == "__main__":

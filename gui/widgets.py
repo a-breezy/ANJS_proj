@@ -23,7 +23,7 @@ from . import icons
 from .theme import c, theme
 
 AA = QPainter.RenderHint.Antialiasing
-_PILL_VARIANTS = {"primary", "outline", "dark", "chip", "segment", "small"}
+_PILL_VARIANTS = {"primary", "outline", "dark", "chip", "segment", "small", "cart"}
 
 
 def make_label(text: str = "", role: str | None = None, align=None, wrap: bool = False) -> QLabel:
