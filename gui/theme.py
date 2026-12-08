@@ -272,6 +272,17 @@ QPlainTextEdit[role="field"] { background: $field; color: $text; border: 1.5px s
                                padding: 8px 10px; font-size: 15px; selection-background-color: $link; selection-color: $bg; }
 QPlainTextEdit[role="field"]:focus { border: 1.5px solid $link; }
 
+QTableWidget { background: $surface; color: $text; border: 1px solid $border; border-radius: 14px; outline: 0;
+               selection-background-color: $field_border; selection-color: $text; font-size: 13px; }
+QTableWidget::item { padding: 2px 8px; border-bottom: 1px solid $border; }
+QTableWidget::item:selected { background: $field_border; color: $text; }
+QHeaderView { background: transparent; }
+QHeaderView::section { background: $bg; color: $muted; border: none; border-bottom: 1px solid $border;
+                       padding: 8px; font-size: 12px; font-weight: 700; }
+QTableCornerButton::section { background: $bg; border: none; }
+QTableWidget QScrollBar:horizontal { height: 8px; margin: 2px; background: transparent; }
+QTableWidget QScrollBar::handle:horizontal { background: $field_border; border-radius: 3px; min-width: 30px; }
+
 QMenuBar { background: $nav_bg; color: $text; }
 QMenuBar::item:selected { background: $field_border; }
 QMenu { background: $surface; color: $text; border: 1px solid $border; }

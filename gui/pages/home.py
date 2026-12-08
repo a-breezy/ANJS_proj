@@ -196,7 +196,7 @@ class HomePage(Page):
 
     def _make_card(self, book: data.Book):
         if self.session.signed_in:
-            card = UserBookCard(book)
+            card = UserBookCard(book, self.session.can_shop)
         else:
             card = GuestBookCard(book)
         card.add_requested.connect(self.session.add_to_cart)
@@ -208,10 +208,11 @@ class HomePage(Page):
         BookReviewsDialog(book, self.session, self).exec()
 
     def _update_badge(self) -> None:
+        self.cart_btn.setVisible(self.session.can_shop)  # super-users have no cart
         self.cart_btn.set_count(len(self.session.cart))
 
     def _update_order(self) -> None:
-        active = self.session.active_orders
+        active = self.session.active_orders if self.session.can_shop else []
         self.order_card.setVisible(bool(active))
         if active:
             self.order_card.set_order(active[0])

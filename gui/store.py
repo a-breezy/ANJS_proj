@@ -21,6 +21,10 @@ from .data import book_by_id
 DEFAULT_DIR = Path(__file__).resolve().parents[1] / ".data"
 FIRST_ORDER_NUMBER = 1001
 VALID_ROLES = {"RC", "VC", "SU"}  # "VS" (visitor) is never stored
+# Fulfilment flow of an order, with the ``progress`` shown to the customer at each step.
+# New orders start at "processing"; an unknown (older) status counts as "processing".
+STATUS_FLOW = ("processing", "ready to ship", "shipped", "delivered")
+STATUS_PROGRESS = {"processing": 0.15, "ready to ship": 0.45, "shipped": 0.75, "delivered": 1.0}
 
 
 def default_path() -> Path:
@@ -286,6 +290,52 @@ class Store:
         guest_orders = self._data["guest_orders"]
         users = list(self._data["users"].values())
         return copy.deepcopy(financial_report(orders + guest_orders, users, len(guest_orders)))
+
+    def all_orders(self) -> list[dict]:
+        """Every order, members' and guests', as copies in placed order. Each has
+        ``customer_email``, ``customer_name`` and ``guest`` added (see gui/financials.py)."""
+        self._reload_if_changed()
+        rows = []
+        for email, customer_orders in self._data["orders"].items():
+            name = (self._data["users"].get(email) or {}).get("name", "")
+            for order in customer_orders:
+                rows.append({**copy.deepcopy(order), "customer_email": email, "customer_name": name, "guest": False})
+        for order in self._data["guest_orders"]:
+            rows.append({
+                **copy.deepcopy(order),
+                "customer_email": order.get("contact_email", ""),
+                "customer_name": "",
+                "guest": True,
+            })
+        rows.sort(key=lambda o: o["number"])
+        return rows
+
+    def advance_order_status(self, numbers: list[int], to: str | None = None) -> list[int]:
+        """Move orders (members' or guests') forward in STATUS_FLOW, in one write.
+
+        Without ``to`` each order goes one step on; with ``to`` it goes to that
+        status (never backwards). Orders already at or past the target are left
+        alone. ``progress`` is set to match, so customers' tracking stays right.
+        Returns the numbers that changed; unknown order numbers are ignored."""
+        if to is not None and to not in STATUS_FLOW:
+            raise ValueError(f"Unknown status {to!r}.")
+        wanted = set(numbers)
+
+        def advance(data: dict) -> list[int]:
+            changed = []
+            every = [o for orders in data["orders"].values() for o in orders] + data["guest_orders"]
+            for order in every:
+                if order["number"] not in wanted:
+                    continue
+                now = STATUS_FLOW.index(order["status"]) if order.get("status") in STATUS_FLOW else 0
+                target = STATUS_FLOW.index(to) if to else min(now + 1, len(STATUS_FLOW) - 1)
+                if target > now:
+                    order["status"] = STATUS_FLOW[target]
+                    order["progress"] = STATUS_PROGRESS[STATUS_FLOW[target]]
+                    changed.append(order["number"])
+            return changed
+
+        return self.update(advance)
 
     def add_order(self, email: str, book_ids: list[int], checkout: dict | None = None) -> dict:
         """Place an order. ``checkout`` (optional) holds ``shipping_address``,

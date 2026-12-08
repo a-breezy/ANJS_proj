@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterable, Iterator
 
-from . import data
+from . import data, reports
 from .data import Book, Order
 
 HOST = os.environ.get("ANJS_LLM_HOST", "http://localhost:11434").rstrip("/")
@@ -231,6 +231,7 @@ def system_prompt(
             "Help analyze available bookstore financial reports.",
             "Provide insights and suggestions for business growth.",
             "Do not invent financial figures.",
+            "Super-users don't shop: there is no cart for them, so never offer to add books to one.",
         ]
     elif role == "VS":
         lines += [
@@ -244,7 +245,7 @@ def system_prompt(
             "Visitors can add books to a cart and check out as a guest without an account.",
         ]
 
-    if role in ("RC", "VC", "SU", "VS"):
+    if role in ("RC", "VC", "VS"):
         lines += CART_ACTION_RULES
     if role == "SU":
         from .catalog_admin import book_action_rules
@@ -294,8 +295,10 @@ def system_prompt(
         lines += [
             "",
             "Bookstore financial report:",
-            json.dumps(financial_summary, separators=(",", ":")),
-            "Total sales represents revenue after discounts.",
+            json.dumps(reports.prompt_report(financial_summary), separators=(",", ":")),
+            "Total sales represents revenue after discounts and before tax.",
+            "Revenue with tax is total_revenue_with_tax; monthly_revenue lists the last 12 months (change_pct is against the month before).",
+            "The current month is not over yet, so compare it with care.",
             "Use the exact recorded financial figures.",
             "Do not invent or recalculate financial figures.",
             "Do not confuse revenue with profit.",

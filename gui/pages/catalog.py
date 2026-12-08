@@ -30,7 +30,7 @@ class GuestBookCard(BookTile):
     add_requested = Signal(object)  # Book
     reviews_requested = Signal(object)  # Book
 
-    def __init__(self, book: Book) -> None:
+    def __init__(self, book: Book, can_buy: bool = True) -> None:
         super().__init__(book)
         self.setProperty("card", True)
         col = QVBoxLayout(self)
@@ -42,9 +42,10 @@ class GuestBookCard(BookTile):
         col.addWidget(make_label(book.author, "author", wrap=True))
         col.addWidget(make_label(book.price_text, "price"))
         col.addSpacing(2)
-        buy = make_button("Add to cart", "primary", height=38)
-        buy.clicked.connect(lambda: self.add_requested.emit(book))
-        col.addWidget(buy)
+        if can_buy:  # super-users don't shop
+            buy = make_button("Add to cart", "primary", height=38)
+            buy.clicked.connect(lambda: self.add_requested.emit(book))
+            col.addWidget(buy)
         rev = make_button("Reviews & Ratings", "small", height=32)
         rev.clicked.connect(lambda: self.reviews_requested.emit(book))
         col.addWidget(rev)
@@ -57,7 +58,7 @@ class UserBookCard(BookTile):
     add_requested = Signal(object)  # Book
     reviews_requested = Signal(object)  # Book
 
-    def __init__(self, book: Book) -> None:
+    def __init__(self, book: Book, can_buy: bool = True) -> None:
         super().__init__(book)
         self.setProperty("card", True)
         col = QVBoxLayout(self)
@@ -67,9 +68,10 @@ class UserBookCard(BookTile):
         col.addWidget(make_label(book.author, "author", wrap=True))
         col.addWidget(make_label(book.price_text, "price"))
         col.addSpacing(4)
-        add = make_button("Add to cart", "primary", height=42)
-        add.clicked.connect(lambda: self.add_requested.emit(book))
-        col.addWidget(add)
+        if can_buy:  # super-users don't shop
+            add = make_button("Add to cart", "primary", height=42)
+            add.clicked.connect(lambda: self.add_requested.emit(book))
+            col.addWidget(add)
         rev = make_button("Reviews & Ratings", "small", height=32)
         rev.clicked.connect(lambda: self.reviews_requested.emit(book))
         col.addWidget(rev)

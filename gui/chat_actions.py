@@ -255,8 +255,17 @@ def _not_found_line(request: AddRequest) -> str:
     return f"“{request.text}” could mean more than one book: {options}. Tell me which one and I'll add it."
 
 
+SU_REFUSAL = "Super-users don't shop, so there is no cart to add books to. Sign in with a customer account to buy."
+
+
+def _cannot_shop(session) -> bool:
+    return not getattr(session, "can_shop", True)
+
+
 def run_requests(session, requests: list[AddRequest]) -> tuple[str, int]:
     """Carry out explicit requests. Returns (reply text for the chat, number of books added)."""
+    if _cannot_shop(session):
+        return SU_REFUSAL, 0
     lines: list[str] = []
     to_add: list[Book] = []
     for request in requests:
@@ -274,6 +283,8 @@ def run_requests(session, requests: list[AddRequest]) -> tuple[str, int]:
 
 def run_model_markers(session, args: list[str]) -> tuple[list[str], int]:
     """Carry out ``[[add_to_cart: …]]`` lines from the model. Returns (message lines, number added)."""
+    if _cannot_shop(session):
+        return [SU_REFUSAL], 0
     lines: list[str] = []
     to_add: list[Book] = []
     for arg in args:

@@ -96,6 +96,14 @@ def _book_plus(p: QPainter) -> None:
     p.drawLine(QPointF(15, 18), QPointF(22, 18))
 
 
+def _chart(p: QPainter) -> None:
+    # Three bars rising from a baseline: "financials"
+    _polyline(p, (3.5, 20.5), (20.5, 20.5))
+    p.drawRoundedRect(QRectF(5, 12, 3.5, 8.5), 1, 1)
+    p.drawRoundedRect(QRectF(10.25, 7, 3.5, 13.5), 1, 1)
+    p.drawRoundedRect(QRectF(15.5, 3.5, 3.5, 17), 1, 1)
+
+
 def _check(p: QPainter) -> None:
     _polyline(p, (5, 12.5), (10, 17.5), (19, 7))
 
@@ -117,6 +125,7 @@ _ICONS = {
     "chevron_left": _chevron_left,
     "bubble": _bubble,
     "book_plus": _book_plus,
+    "chart": _chart,
     "check": _check,
     "info": _info,
 }
