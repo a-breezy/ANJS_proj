@@ -36,32 +36,32 @@ class CustomerSuspensionTests(unittest.TestCase):
         self.assertEqual(self.session.cart, [])
 
     def test_already_suspended_session_cannot_checkout(self):
-        self.store.get_user(self.email)["suspended"] = True
+        self.store.update_user(self.email, lambda r: r.__setitem__("suspended", True))
         self.session.add_to_cart(self.book)
         self.assertIsNone(self.session.checkout())
         self.assertFalse(self.session.signed_in)
         self.assertEqual(self.store.orders_for(self.email), [])
 
     def test_store_rejects_direct_order_from_suspended_account(self):
-        self.store.get_user(self.email)["suspended"] = True
+        self.store.update_user(self.email, lambda r: r.__setitem__("suspended", True))
         with self.assertRaisesRegex(ValueError, "suspended"):
             self.store.add_order(self.email, [self.book.id])
         self.assertEqual(self.store.orders_for(self.email), [])
 
     def test_password_login_rejects_suspended_account(self):
-        self.store.get_user(self.email)["suspended"] = True
+        self.store.update_user(self.email, lambda r: r.__setitem__("suspended", True))
         with self.assertRaisesRegex(auth.AuthError, "suspended"):
             auth.authenticate_password(self.store, self.email, self.password)
 
     def test_face_login_rejects_suspended_account(self):
         features = [1.0] + [0.0] * 127
         self.store.add_face_template(self.email, features)
-        self.store.get_user(self.email)["suspended"] = True
+        self.store.update_user(self.email, lambda r: r.__setitem__("suspended", True))
         with self.assertRaisesRegex(auth.AuthError, "suspended"):
             auth.authenticate_face(self.store, features)
 
     def test_funded_checkout_keeps_session_active(self):
-        self.store.get_user(self.email)["balance"] = 100.0
+        self.store.update_user(self.email, lambda r: r.__setitem__("balance", 100.0))
         self.session.add_to_cart(self.book)
         self.assertIsNotNone(self.session.checkout())
         self.assertTrue(self.session.signed_in)
@@ -70,8 +70,8 @@ class CustomerSuspensionTests(unittest.TestCase):
     def test_guest_checkout_still_works(self):
         guest = Session(self.store)
         guest.add_to_cart(self.book)
-        self.assertIsNotNone(guest.checkout())
-        self.assertEqual(len(self.store.orders_for("guest")), 1)
+        self.assertIsNotNone(guest.checkout(contact_email="guest@example.com"))
+        self.assertEqual(len(self.store._data["guest_orders"]), 1)
 
 
 if __name__ == "__main__":

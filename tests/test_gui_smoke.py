@@ -93,10 +93,10 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertTrue(self.home.order_card.isHidden())
         self.assertTrue(self.home.reco_box.isHidden())
         self.assertFalse(self.home.guest_header.isHidden())
-        self.assertEqual(self.win.shell.nav.keys(), ["home", "search", "ask", "signin"])
+        self.assertEqual(self.win.shell.nav.keys(), ["home", "search", "ask", "cart", "signin"])
 
     def test_members_only_tabs_send_visitors_to_sign_in(self) -> None:
-        self.win.shell.show_tab("cart")
+        self.win.shell.show_tab("orders")
         self.assertIs(self.win.stack.currentWidget(), self.win.login)
 
     def test_category_chip_filters_books(self) -> None:
@@ -140,7 +140,9 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(shell.book.title.text(), card.book.title)
         self.assertEqual(shell.book.description.text(), card.book.description)
         self.assertFalse(shell.book.sign_in_btn.isHidden())
-        self.assertTrue(shell.book.add_btn.isHidden())
+        self.assertFalse(shell.book.add_btn.isHidden())  # guests can buy too
+        shell.book.add_btn.click()
+        self.assertEqual(len(self.win.session.cart), 1)
         shell.book.back.click()
         self.assertIs(shell.stack.currentWidget(), self.home)
 
@@ -161,11 +163,25 @@ class GuiSmokeTests(unittest.TestCase):
     def test_breakpoints(self) -> None:
         self.assertEqual([columns_for(w) for w in (360, 539, 540, 759, 760, 1400)], [2, 2, 3, 3, 4, 4])
 
+    
     def test_grid_columns_follow_window_width(self) -> None:
         for width, columns in ((400, 2), (640, 3), (1100, 4)):
             self.win.resize(width, 800)
             QTest.qWait(50)
-            self.assertEqual(self.home.grid.columns, columns, f"window width {width}")
+
+            print(
+                f"\nRequested: {width}, "
+                f"Window: {self.win.width()}, "
+                f"Home: {self.home.width()}, "
+                f"Grid: {self.home.grid.width()}, "
+                f"Columns: {self.home.grid.columns}"
+            )
+
+            self.assertEqual(
+                self.home.grid.columns,
+                columns,
+                f"window width {width}"
+            )
 
     # --- accounts ---------------------------------------------------------
     def test_sign_in_buttons_open_login_and_back_returns(self) -> None:
@@ -222,16 +238,15 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertNotIn(PASSWORD, self.store.path.read_text())
 
     def test_face_scan_does_not_sign_in_without_enrolled_face(self) -> None:
-        original = login_module.SCAN_MS
-        login_module.SCAN_MS = 30
-        try:
-            self.win.show_login()
+        # When nobody has enrolled, clicking Scan should not open the camera.
+        self.win.show_login()
+        with mock.patch.object(login_module, "FaceScanDialog") as dialog:
             self.win.login.scan_btn.click()
-            self.assertFalse(self.win.login.scan_btn.isEnabled())
-            QTest.qWait(200)
-        finally:
-            login_module.SCAN_MS = original
+            dialog.assert_not_called()
+        self.assertTrue(self.win.login.scan_btn.isEnabled())
+        self.assertIn("No face enrolled", self.win.login.caption.text())
         self.assertIs(self.win.stack.currentWidget(), self.win.login)
+        self.assertIsNone(self.win.session.user)
 
     # --- cart, orders and history ----------------------------------------
     def test_add_to_cart_updates_badge_and_cart_page(self) -> None:
@@ -247,12 +262,29 @@ class GuiSmokeTests(unittest.TestCase):
 
     def test_checkout_creates_tracked_order_and_history(self) -> None:
         self.sign_up()
+        self.store.update_user("jane.doe@example.com", lambda r: r.__setitem__("balance", 10000.0))
         self.win.session.add_to_cart(SAMPLE_BOOKS[0])
         self.win.session.add_to_cart(SAMPLE_BOOKS[2])
         self.win.shell.show_tab("cart")
-        self.win.shell.cart.checkout.click()
-
+        cart = self.win.shell.cart
+        cart.checkout.click()  # opens the details step; nothing is ordered yet
+        self.assertEqual(len(self.win.session.cart), 2)
+        self.assertEqual(self.store.orders_for("jane.doe@example.com"), [])
+        details = cart.details
+        details.shipping.set_address(
+            {"name": "Jane Doe", "line1": "1 Main St", "city": "New York", "state": "NY", "zip": "10031"}
+        )
+        details.card_number.setText("4242 4242 4242 4242")
+        details.card_name.setText("Jane Doe")
+        details.exp_month.setText("12")
+        details.exp_year.setText("2099")
+        details.cvv.setText("123")
+        details.continue_btn.click()
+        self.assertEqual(cart.step, "confirm")
+        cart.confirm.place_btn.click()
         self.assertEqual(self.win.session.cart, [])
+        cart.confirm.orders_btn.click()
+
         self.assertEqual(self.win.shell.current_tab(), "orders")
         orders = self.win.shell.orders
         self.assertEqual(orders.tabs.current, "tracking")
@@ -295,6 +327,7 @@ class GuiSmokeTests(unittest.TestCase):
 
         original, llm.stream_chat = llm.stream_chat, fake_stream
         try:
+            self.sign_up()
             chat = self.win.shell.chat
             self.win.shell.show_tab("ask")
             chat.input.setText("Something gentle")
@@ -306,6 +339,7 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertFalse(chat.busy)
         self.assertEqual(seen["messages"][0]["role"], "system")
         self.assertIn("The Quiet Orchard", seen["messages"][0]["content"])
+        self.assertIn("registered customer", seen["messages"][0]["content"])
         self.assertEqual(seen["messages"][-1], {"role": "user", "content": "Something gentle"})
         self.assertEqual(chat._history[-1], {"role": "assistant", "content": "Try *The Quiet Orchard*."})
 
@@ -323,6 +357,64 @@ class GuiSmokeTests(unittest.TestCase):
             llm.stream_chat = original
         self.assertEqual(chat._history, [])
         self.assertTrue(chat.send_btn.isEnabled())
+
+    def _chat_with_model(self, reply_pieces, text):
+        """Sign up, ask ``text`` in the chat with a fake model, return (chat, model_was_called)."""
+        called = {"n": 0}
+
+        def fake_stream(messages, **_kwargs):
+            called["n"] += 1
+            yield from reply_pieces
+
+        original, llm.stream_chat = llm.stream_chat, fake_stream
+        try:
+            self.sign_up()
+            chat = self.win.shell.chat
+            self.win.shell.show_tab("ask")
+            chat.send(text)
+            _wait_until(lambda: not chat.busy)
+        finally:
+            llm.stream_chat = original
+        return chat, called["n"] > 0
+
+    def test_chat_adds_named_book_to_cart_without_the_model(self) -> None:
+        chat, model_called = self._chat_with_model(["unused"], "Please add The Quiet Orchard to my cart")
+        self.assertFalse(model_called)
+        self.assertEqual([b.title for b in self.win.session.cart], ["The Quiet Orchard"])
+        self.assertIn("Added **The Quiet Orchard**", chat._history[-1]["content"])
+        self.assertFalse(chat.busy)
+
+    def test_chat_does_not_add_the_same_book_twice(self) -> None:
+        chat, _ = self._chat_with_model(["unused"], "add The Quiet Orchard to my cart")
+        chat.send("add The Quiet Orchard to my cart")
+        self.assertEqual(len(self.win.session.cart), 1)
+        self.assertIn("already in your cart", chat._history[-1]["content"])
+
+    def test_chat_reports_unknown_title_and_adds_nothing(self) -> None:
+        chat, _ = self._chat_with_model(["unused"], "add Quantum Gardening to my cart")
+        self.assertEqual(self.win.session.cart, [])
+        self.assertIn("couldn't find", chat._history[-1]["content"])
+
+    def test_chat_runs_model_cart_marker_and_hides_it(self) -> None:
+        chat, model_called = self._chat_with_model(
+            ["Great choice! ", "[[add_to_c", "art: 2]]"], "Recommend something about systems"
+        )
+        self.assertTrue(model_called)
+        self.assertEqual([b.id for b in self.win.session.cart], [2])
+        reply = chat._history[-1]["content"]
+        self.assertNotIn("[[", reply)
+        self.assertIn("Great choice!", reply)
+        self.assertIn("Added **Small Systems**", reply)
+
+    def test_chat_warns_when_model_claims_an_add_it_did_not_make(self) -> None:
+        chat, _ = self._chat_with_model(["Sure, I've added it to your cart!"], "I'd love the orchard one, can you grab it?")
+        self.assertEqual(self.win.session.cart, [])
+        self.assertIn("Nothing was added to your cart", chat._history[-1]["content"])
+
+    def test_chat_ignores_marker_for_unknown_id(self) -> None:
+        chat, _ = self._chat_with_model(["Done [[add_to_cart: 999999]]"], "Suggest a book")
+        self.assertEqual(self.win.session.cart, [])
+        self.assertNotIn("[[", chat._history[-1]["content"])
 
     # --- theme ------------------------------------------------------------
     def test_theme_switch_after_grids_rebuilt(self) -> None:

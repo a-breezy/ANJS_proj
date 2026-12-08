@@ -21,7 +21,7 @@ class CustomerBalanceCheckoutTests(unittest.TestCase):
         self.book = min(BOOKS, key=lambda book: book.price)
 
     def test_enough_money_deducts_price_without_fine(self):
-        self.store.get_user(self.email)["balance"] = 100.0
+        self.store.update_user(self.email, lambda r: r.__setitem__("balance", 100.0))
         order = self.store.add_order(self.email, [self.book.id])
         user = self.store.get_user(self.email)
         self.assertEqual(order["overdraft_fine"], 0.0)
@@ -29,7 +29,7 @@ class CustomerBalanceCheckoutTests(unittest.TestCase):
         self.assertFalse(user.get("suspended", False))
 
     def test_exact_balance_has_no_fine(self):
-        self.store.get_user(self.email)["balance"] = self.book.price
+        self.store.update_user(self.email, lambda r: r.__setitem__("balance", self.book.price))
         order = self.store.add_order(self.email, [self.book.id])
         self.assertEqual(order["overdraft_fine"], 0.0)
         self.assertEqual(self.store.get_user(self.email)["balance"], 0.0)
@@ -37,7 +37,7 @@ class CustomerBalanceCheckoutTests(unittest.TestCase):
 
     def test_insufficient_money_charges_exactly_one_dollar(self):
         starting = round(self.book.price - 0.50, 2)
-        self.store.get_user(self.email)["balance"] = starting
+        self.store.update_user(self.email, lambda r: r.__setitem__("balance", starting))
         order = self.store.add_order(self.email, [self.book.id])
         user = self.store.get_user(self.email)
         self.assertEqual(order["overdraft_fine"], 1.0)
@@ -53,11 +53,11 @@ class CustomerBalanceCheckoutTests(unittest.TestCase):
         self.assertTrue(user["suspended"])
 
     def test_vip_discount_is_applied_before_balance_deduction(self):
-        user = self.store.get_user(self.email)
-        user["role"] = "VC"
+        self.store.set_role(self.email, "VC")
         discounted = round(self.book.price * 0.9, 2)
-        user["balance"] = discounted
+        self.store.update_user(self.email, lambda r: r.__setitem__("balance", discounted))
         order = self.store.add_order(self.email, [self.book.id])
+        user = self.store.get_user(self.email)
         self.assertEqual(order["total"], discounted)
         self.assertEqual(order["overdraft_fine"], 0.0)
         self.assertEqual(user["balance"], 0.0)

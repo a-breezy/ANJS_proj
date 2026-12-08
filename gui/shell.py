@@ -1,8 +1,8 @@
 """The app shell: a content area above a bottom navigation bar.
 
 There is one shell for everybody. Its tabs follow the session: visitors get
-Home / Search / Ask / Sign in, and signed-in users get Cart, Orders and
-Account in place of Sign in.
+Home / Search / Ask / Cart / Sign in, and signed-in users get Orders and
+Account in place of Sign in. Guests can buy too, but have no history.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from .pages.orders import OrdersPage
 from .session import Session
 from .widgets import NavBar, Page
 
-GUEST_TABS = [("home", "Home", "home"), ("search", "Search", "search"), ("ask", "Ask", "bubble"), ("signin", "Sign in", "user")]
+GUEST_TABS = [("home", "Home", "home"), ("search", "Search", "search"), ("ask", "Ask", "bubble"), ("cart", "Cart", "cart"), ("signin", "Sign in", "user")]
 USER_TABS = [
     ("home", "Home", "home"),
     ("search", "Search", "search"),
@@ -27,7 +27,7 @@ USER_TABS = [
     ("orders", "Orders", "bag"),
     ("account", "Account", "user"),
 ]
-_MEMBERS_ONLY = {"cart", "orders", "account"}
+_MEMBERS_ONLY = {"orders", "account"}
 
 
 class AppShell(Page):
@@ -71,7 +71,7 @@ class AppShell(Page):
         self.home.book_requested.connect(self.show_book)
         self.book.back_requested.connect(lambda: self.show_tab(self._book_from))
         self.book.sign_in_requested.connect(self.sign_in_requested)
-        self.cart.checked_out.connect(lambda _order: self.show_orders("tracking"))
+        self.cart.checked_out.connect(self._after_checkout)
         self.account.sign_out_requested.connect(self.sign_out_requested)
         session.user_changed.connect(self.chat.reset)
         session.user_changed.connect(self._sync_tabs)
@@ -113,6 +113,12 @@ class AppShell(Page):
             self._book_from = "search" if current == "home" and self.home.search.text().strip() else current
         self.book.show_book(book)
         self.show_tab("book")
+
+    def _after_checkout(self, _order) -> None:
+        if self.session.signed_in:
+            self.show_orders("tracking")
+        else:
+            self.show_tab("home")
 
     def show_orders(self, tab: str) -> None:
         self.orders.show_tab(tab)

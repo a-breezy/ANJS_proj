@@ -41,6 +41,34 @@ class FaceTemplateTests(unittest.TestCase):
         self.store.remove_face_templates("jane@example.com")
         self.assertNotIn("face_templates", Store(self.path).get_user("jane@example.com"))
 
+    def test_replace_face_scans(self):
+        email = "jane@example.com"
+        self.store.add_face_template(email, [0.1] * 128)
+
+        new_scans = [[0.2] * 128 for _ in range(4)]
+        self.store.set_face_templates(email, new_scans)
+
+        saved = Store(self.path).get_user(email)["face_templates"]
+        self.assertEqual(saved, new_scans)
+
+    def test_invalid_scan_does_not_replace_old_scans(self):
+        email = "jane@example.com"
+        self.store.add_face_template(email, [0.1] * 128)
+
+        bad_scans = [[0.2] * 128, [0.3] * 10]
+
+        with self.assertRaises(ValueError):
+            self.store.set_face_templates(email, bad_scans)
+
+        saved = Store(self.path).get_user(email)["face_templates"]
+        self.assertEqual(saved, [[0.1] * 128])
+
+    def test_cannot_save_more_than_four_scans(self):
+        scans = [[0.2] * 128 for _ in range(5)]
+
+        with self.assertRaises(ValueError):
+            self.store.set_face_templates("jane@example.com", scans)
+
 
 if __name__ == "__main__":
     unittest.main()

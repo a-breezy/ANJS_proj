@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from .. import auth
 from ..face_dialog import FaceScanDialog
+from ..face_model_download_dialog import ensure_face_models
 from ..store import Store
 from ..widgets import Column, IconButton, Logo, Page, Viewfinder, make_button, make_label
 
@@ -44,7 +45,7 @@ class LoginPage(Page):
         header.addStretch()
         header.addWidget(Logo(40))
         header.addSpacing(10)
-        header.addWidget(make_label("[App name]", "brand"))
+        header.addWidget(make_label("Sonder", "brand"))
         header.addStretch()
         header.addSpacing(44)
         root.addLayout(header)
@@ -185,7 +186,10 @@ class LoginPage(Page):
 
     def _start_scan(self) -> None:
         if not self.store.enrolled_face_accounts():
-            self.caption.setText("No face enrolled yet. Create an account and run the enrollment script first.")
+            self.caption.setText("No face enrolled yet. Sign in with your password, then set up Face ID in Account.")
+            return
+        if not ensure_face_models(self):
+            self.caption.setText("Face ID files are needed. You can still sign in with your password.")
             return
 
         self.scan_btn.setEnabled(False)
@@ -213,8 +217,8 @@ class LoginPage(Page):
             return self._show_pw_error("Enter your password.")
         try:
             user = auth.authenticate_password(self.store, email, password)
-        except auth.AuthError as error:
-            return self._show_pw_error(str(error))
+        except auth.AuthError as exc:
+            return self._show_pw_error(str(exc))
         if user is None:
             return self._show_pw_error("That email or password doesn't look right.")
         self.pw_error.hide()

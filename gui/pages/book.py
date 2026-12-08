@@ -1,7 +1,7 @@
 """Book detail page: large cover, title, price, buy button and description.
 
-Opened by clicking any book card on the home page. Visitors see a locked
-"Sign in to buy" button; signed-in users can add the book to their cart.
+Opened by clicking any book card on the home page. Everyone can add the
+book to a cart; visitors also get a "Sign in" button.
 """
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ class BookPage(Page):
         self.add_btn.setMaximumWidth(BUTTON_WIDTH[1])
         self.add_btn.clicked.connect(self._add_to_cart)
         info.addWidget(self.add_btn, 0, Qt.AlignmentFlag.AlignLeft)
-        self.sign_in_btn = make_button("Sign in to buy", "outline", height=44, icon="lock", token="outline")
+        self.sign_in_btn = make_button("Sign in", "outline", height=44, icon="lock", token="outline")
         self.sign_in_btn.setMinimumWidth(BUTTON_WIDTH[0])
         self.sign_in_btn.setMaximumWidth(BUTTON_WIDTH[1])
         self.sign_in_btn.clicked.connect(self.sign_in_requested)
@@ -108,9 +108,8 @@ class BookPage(Page):
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
-        signed_in = self.session.signed_in
-        self.add_btn.setVisible(signed_in)
-        self.sign_in_btn.setVisible(not signed_in)
+        self.add_btn.setVisible(True)  # guests can buy too
+        self.sign_in_btn.setVisible(not self.session.signed_in)
 
     def _add_to_cart(self) -> None:
         if self.book is not None:

@@ -17,14 +17,17 @@ class TestBalanceReactivation(unittest.TestCase):
         self.admin_email = "su@example.com"
         self.customer_email = "customer@example.com"
         auth.register(self.store, "Super User", self.admin_email, "adminpass123")
-        self.store.get_user(self.admin_email)["role"] = "SU"  # BUG-03 is separate
+        self.store.set_role(self.admin_email, "SU")  # SU role must persist in the store
         auth.register(self.store, "Customer", self.customer_email, "customerpass123")
-        self.customer = self.store.get_user(self.customer_email)
-        self.customer["balance"] = -6.00
-        self.customer["suspended"] = True
-        self.customer["warnings"] = 2
-        self.store._save()
+        self.store.update_user(self.customer_email, lambda r: r.update(
+            balance=-6.00, suspended=True, warnings=2
+        ))
         self.reviews = ReviewService(self.store)
+
+    @property
+    def customer(self):
+        # Always read the saved record, not a stale copy.
+        return self.store.get_user(self.customer_email)
 
     def test_sufficient_deposit_reactivates(self):
         balance = self.reviews.deposit_and_reactivate(
@@ -55,7 +58,7 @@ class TestBalanceReactivation(unittest.TestCase):
         self.assertTrue(self.customer["suspended"])
 
     def test_suspended_su_cannot_deposit(self):
-        self.store.get_user(self.admin_email)["suspended"] = True
+        self.store.update_user(self.admin_email, lambda r: r.__setitem__("suspended", True))
         with self.assertRaises(PermissionError):
             self.reviews.deposit_and_reactivate(self.admin_email, self.customer_email, 10.0)
 
@@ -75,7 +78,7 @@ class TestBalanceReactivation(unittest.TestCase):
     def test_cannot_deposit_into_active_or_missing_account(self):
         with self.assertRaises(ValueError):
             self.reviews.deposit_and_reactivate(self.admin_email, "missing@example.com", 10.0)
-        self.customer["suspended"] = False
+        self.store.update_user(self.customer_email, lambda r: r.__setitem__("suspended", False))
         with self.assertRaises(ValueError):
             self.reviews.deposit_and_reactivate(self.admin_email, self.customer_email, 10.0)
 

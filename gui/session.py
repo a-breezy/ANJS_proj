@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, Signal
 
+from .checkout import ReceiptOrder
 from .data import Book, Order, User
 from .store import Store
 
@@ -72,7 +73,7 @@ class Session(QObject):
         if self.user is None:
             return []
         return [
-            Order.from_record(r)
+            ReceiptOrder.from_record(r)
             for r in reversed(self.store.orders_for(self.user.email))
         ]
 
@@ -89,55 +90,69 @@ class Session(QObject):
             for book in order.books
         ]
 
-    def checkout(self) -> Order | None:
+    def checkout(
+        self,
+        shipping_address: dict | None = None,
+        billing_address: dict | None = None,
+        payment_card: dict | None = None,
+        contact_email: str | None = None,
+    ) -> Order | None:
+        """Place the order for the cart and clear it.
+
+        The addresses come from billing.clean_address and the card is the safe
+        summary from billing.clean_card (never a number or CVV). The billing
+        ZIP sets the sales tax. Guests (no user, or a visitor) pay full price
+        and the order is kept apart from every account; ``contact_email`` is
+        required for them. Returns None for an empty cart."""
         if not self.cart:
             return None
-
-        # Block stale sessions already suspended in the store.
+        
+        # Prevent suspended customers from checking out again.
         if self.user is not None and not self.user.is_visitor:
             record = self.store.get_user(self.user.email)
             if record is None or record.get("suspended", False):
                 self.sign_out()
                 return None
-
-        # Guest checkout
+            
         if self.user is None or self.user.is_visitor:
-            order = Order.from_record(
-                self.store.add_order(
-                    "guest",
-                    [book.id for book in self.cart]
+            if not contact_email:
+                return None
+            order = ReceiptOrder.from_record(
+                self.store.add_guest_order(
+                    contact_email,
+                    [book.id for book in self.cart],
+                    {
+                        "shipping_address": shipping_address,
+                        "billing_address": billing_address,
+                        "payment_card": payment_card,
+                    },
                 )
             )
             self.cart.clear()
             self.cart_changed.emit()
-            self.orders_changed.emit()
             return order
 
-        # Registered customer checkout
-        order = Order.from_record(
-            self.store.add_order(
-                self.user.email,
-                [book.id for book in self.cart]
-            )
+        details = None
+        if shipping_address or billing_address or payment_card:
+            details = {
+                "shipping_address": shipping_address,
+                "billing_address": billing_address,
+                "payment_card": payment_card,
+            }
+        order = ReceiptOrder.from_record(
+            self.store.add_order(self.user.email, [book.id for book in self.cart], details)
         )
 
         updated_user = self.store.get_user(self.user.email)
 
-        # The overdraft purchase completed, but the suspended customer
-        # must be signed out now. Return the order to the caller.
+        # The purchase was recorded, but an overdraft may have
+        # suspended the customer. End their session immediately.
         if updated_user is not None and updated_user.get("suspended", False):
             self.sign_out()
             return order
 
-        if (
-            updated_user is not None
-            and updated_user["role"] != self.user.role
-        ):
-            self.user = User(
-                name=self.user.name,
-                email=self.user.email,
-                role=updated_user["role"]
-            )
+        if updated_user is not None and updated_user["role"] != self.user.role:
+            self.user = User(name=self.user.name, email=self.user.email, role=updated_user["role"])
             self.user_changed.emit()
 
         self.cart.clear()

@@ -25,9 +25,9 @@ class BookTile(QFrame):
 
 
 class GuestBookCard(BookTile):
-    """Cover, title, author, price and a locked 'Sign in to buy' button."""
+    """Cover, title, author, price and an 'Add to cart' button (guests can buy)."""
 
-    sign_in_requested = Signal()
+    add_requested = Signal(object)  # Book
     reviews_requested = Signal(object)  # Book
 
     def __init__(self, book: Book) -> None:
@@ -42,8 +42,8 @@ class GuestBookCard(BookTile):
         col.addWidget(make_label(book.author, "author", wrap=True))
         col.addWidget(make_label(book.price_text, "price"))
         col.addSpacing(2)
-        buy = make_button("Sign in to buy", "outline", height=38, icon="lock", token="outline")
-        buy.clicked.connect(self.sign_in_requested)
+        buy = make_button("Add to cart", "primary", height=38)
+        buy.clicked.connect(lambda: self.add_requested.emit(book))
         col.addWidget(buy)
         rev = make_button("Reviews & Ratings", "small", height=32)
         rev.clicked.connect(lambda: self.reviews_requested.emit(book))
@@ -111,6 +111,7 @@ class BookGrid(QWidget):
         self._factory = factory
         self._cards: list[QWidget] = []
         self._columns = columns_for(0)
+        self._available_width: int | None = None
         self._grid = QGridLayout(self)
         self._grid.setContentsMargins(0, 0, 0, 0)
         self._grid.setSpacing(12)
@@ -134,12 +135,24 @@ class BookGrid(QWidget):
         self._cards = [self._factory(book) for book in books]
         self._place()
 
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        columns = columns_for(self.width())
+    
+    def set_available_width(self, width: int) -> None:
+        """Reflow based on the space available in the Home page."""
+        self._available_width = max(0, width)
+        self._update_columns(self._available_width)
+
+    def _update_columns(self, width: int) -> None:
+        columns = columns_for(width)
         if columns != self._columns:
             self._columns = columns
             self._place()
+            self.updateGeometry()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._available_width is None:
+            self._update_columns(self.width())
+
 
     def _place(self) -> None:
         for card in self._cards:

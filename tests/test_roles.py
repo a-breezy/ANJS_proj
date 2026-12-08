@@ -168,7 +168,7 @@ class TestRolePropagation(unittest.TestCase):
         })
 
         self.book = min(BOOKS, key=lambda b: b.price)
-        self.store.get_user(self.email)["balance"] = 10000.0  # fixture funds
+        self.store.update_user(self.email, lambda r: r.__setitem__("balance", 10000.0))  # fixture funds
         self.session.sign_in(
             User("Test Customer", self.email, "RC")
         )
@@ -181,27 +181,31 @@ class TestRolePropagation(unittest.TestCase):
         self.assertEqual(self.session.user.discount, 0.10)
 
     def test_role_change_propagates_from_store(self):
-        self.store.get_user(self.email)["role"] = "VC"
+        self.store.set_role(self.email, "VC")
         self.session.sync_user_from_store()
         self.assertEqual(self.session.user.role, "VC")
 
     def test_vip_demotion_propagates_to_session(self):
-        self.store.get_user(self.email)["role"] = "VC"
+        self.store.set_role(self.email, "VC")
         self.session.sync_user_from_store()
-        for _ in range(2):
+        # Spec: a comment with MORE than 3 taboo words is blocked, and the
+        # 3rd warning (more than 2) suspends an RC / demotes a VC.
+        for _ in range(3):
             self.reviews.submit_review(
                 self.book.id, "Test Customer",
-                self.email, 5, "spam scam trash"
+                self.email, 5, "spam scam trash idiot"
             )
         self.session.sync_user_from_store()
         self.assertEqual(self.session.user.role, "RC")
         self.assertEqual(self.session.user.discount, 0.0)
 
     def test_suspension_signs_user_out(self):
-        for _ in range(2):
+        # Spec: a comment with MORE than 3 taboo words is blocked, and the
+        # 3rd warning (more than 2) suspends an RC / demotes a VC.
+        for _ in range(3):
             self.reviews.submit_review(
                 self.book.id, "Test Customer",
-                self.email, 5, "spam scam trash"
+                self.email, 5, "spam scam trash idiot"
             )
         self.session.sync_user_from_store()
         self.assertFalse(self.session.signed_in)
@@ -209,7 +213,7 @@ class TestRolePropagation(unittest.TestCase):
 
     def test_suspension_clears_cart(self):
         self.session.add_to_cart(self.book)
-        self.store.get_user(self.email)["suspended"] = True
+        self.store.update_user(self.email, lambda record: record.__setitem__("suspended", True))
         self.session.sync_user_from_store()
         self.assertEqual(self.session.cart, [])
         self.assertFalse(self.session.signed_in)
@@ -229,7 +233,7 @@ class TestRolePropagation(unittest.TestCase):
         self.session.user_changed.connect(
             lambda: changes.append(True)
         )
-        self.store.get_user(self.email)["role"] = "VC"
+        self.store.set_role(self.email, "VC")
         self.session.sync_user_from_store()
         self.assertEqual(len(changes), 1)
 
