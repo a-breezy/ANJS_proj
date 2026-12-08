@@ -130,7 +130,7 @@ python -m gui --theme mint     # start in the light mint theme
 | Visitor (guest) | Not signed in | Browse, search, and buy as a guest (no order history). |
 | **RC** (Registered Customer) | Everyone who signs up | Buy, order history, review books, Ask tab. |
 | **VC** (VIP Customer) | An RC who has made **more than 3 purchases** or spent **more than $200** | Everything an RC can, plus **10% off** every order. Promotion happens automatically at checkout. |
-| **SU** (Super-User) | The first one from the command line, then by another SU in the app | Everything above, plus adding books, managing SU accounts, the moderation tools below and the financial summary in the Ask tab. |
+| **SU** (Super-User) | The first one from the command line, then by another SU in the app | Runs the store instead of shopping: the **Financials** tab, adding books, managing SU accounts, the moderation tools below and the financial summary in the Ask tab. An SU has no cart, no checkout and no Orders tab. |
 
 ### Making a super-user
 
@@ -150,14 +150,41 @@ Sign in (or sign out and back in) to get the SU tools. After that, an SU can mak
 
 ### What the SU sees
 
-An SU gets an extra **Add book** tab in the bottom bar (see [Adding books](#adding-books-su)). On the **Account** tab, an SU also gets a **SU tools: orders, taboo words, accounts** button, which opens a dialog with four tabs:
+An SU's bottom bar is **Home, Search, Ask, Financials, Add book, Account**. Super-users run the store, so they don't shop: there is no Cart or Orders tab, no *Add to cart* button, no cart badge or order tracker, and the Ask assistant refuses to add books to a cart. (Use a customer account to buy.) See [Financials](#financials-su) and [Adding books](#adding-books-su). On the **Account** tab, an SU also gets a **SU tools: orders, taboo words, accounts** button, which opens a dialog with four tabs:
 
 - **Order Lists:** the **To-Order** list (books with more than 3 reviews and a weighted average above 4.0) and the **No-Order** list (more than 3 reviews and a weighted average below 2.0).
 - **Taboo Words:** add or remove words from the moderation list.
 - **Suspended Users:** reactivate a suspended account (this also resets its warnings to 0).
 - **Accounts:** make a customer an SU, turn an SU back into a registered customer, or create a new SU account.
 
-In the **Ask** tab, an SU is given a bookstore financial summary (total orders, total sales, total discounts and books sold, computed from every stored order) and the assistant is told to use only those figures for business analysis. Remember it is a small local model, so double-check any numbers it quotes against the Orders data.
+In the **Ask** tab, an SU is given a bookstore financial report (totals, revenue for each of the last 12 months with the change on the month before, orders per status, top books and categories by revenue, and guest against member figures, all computed from every stored order, guest orders included) and the assistant is told to use only those figures for business analysis. Remember it is a small local model, so double-check any numbers it quotes against the Financials tab.
+
+### Financials (SU)
+
+The **Financials** tab (`gui/pages/financials.py`, with the maths in `gui/financials.py`) is for super-users only. "Revenue" always means what customers paid, **tax included**. It has three views:
+
+- **Overview:** tiles for total revenue, this month so far, last month (with the % change), number of orders, average order value, tax collected, discounts given and the guest against member share. Under them a bar chart of revenue for the last 12 months (empty months included), each bar labelled with its % change on the month before (the month in progress is drawn lighter and marked `*`); hover a bar for the exact figure. The chart is drawn with QPainter in the theme colours. Then the top books and top categories by revenue.
+- **Orders:** every order, members' and guests', newest first, with order number, date, customer (name and email, or "Guest" and the email), items, total and status. The chips above the table filter by status and show how many orders each has, so you can see at a glance what is ready to ship and what has shipped. Select one or more rows and press **Advance selected** to move them one step along the fulfilment flow: **processing, ready to ship, shipped, delivered**. Each step also sets the order's `progress` (0.15, 0.45, 0.75, 1.0), so customers' Orders tab and Home tracker follow; a delivered order stays delivered. Older orders with another status count as processing.
+- **AI insights:** suggestions worked out from the data (best and slowest month, this month's pace, average order value against last month, categories trending up or down, VIP share, guest conversion, orders waiting to ship, and books on the To-Order list), so the view is useful with Ollama off. **Generate AI insights** also streams ideas from the local model, sending it only the aggregated report: no customer names or emails. If Ollama isn't running the page says how to start it.
+
+**Export CSV** (top right) asks for a folder and saves two files that open in Excel:
+
+- `orders.csv`: one row per order with `order_number, date, month, customer_type, customer, status, item_count, book_titles, subtotal, discount, tax, total, billing_zip`. Dates are ISO (`2026-12-07`), money columns are plain numbers (no `$`), and `total` is what the customer paid.
+- `monthly_summary.csv`: `month, orders, revenue, change_vs_previous, change_pct` for every month from the first order to now.
+
+Both are written as UTF-8 with a byte-order mark so Excel reads them correctly, and any text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'` so Excel can't run it as a formula. The revenue in the chart, `monthly_summary.csv` and the sum of `orders.csv` totals agree.
+
+### Demo data
+
+To make Financials and the Ask assistant look lived-in, `scripts/seed_demo_data.py` adds about 35 demo customers (`@example.com`; RC and VC, promoted by the app's own rule), about 460 orders over the last 12 months (a quarter of them guest orders, with seasonality and a rising trend, priced with the checkout's `quote()` so discounts and tax match, statuses depending on age) and some reviews that put books on the To-Order and No-Order lists. Everything it adds is tagged `"demo": true`.
+
+```bash
+.venv/bin/python scripts/seed_demo_data.py                  # add the demo data to the normal store
+.venv/bin/python scripts/seed_demo_data.py --remove         # delete exactly the demo data again
+.venv/bin/python scripts/seed_demo_data.py --store PATH     # use another store.json (safer for a try-out)
+```
+
+Every demo customer's password is **`DemoPass123`** (their `@example.com` emails are listed in *Account > SU tools > Accounts*). The script first copies the store to `store.json.bak-<timestamp>`, writes everything in a single store update, and refuses to run again until you use `--remove`. Run it against a throwaway store first, for example `ANJS_DATA_DIR=/tmp/anjs-demo`.
 
 ### Adding books (SU)
 
@@ -187,7 +214,7 @@ This is a **local prototype store, not production security.**
 - **One JSON file:** `.data/store.json` in the project root, or `$ANJS_DATA_DIR/store.json` if you set `ANJS_DATA_DIR`. The `.data/` folder is git-ignored, so accounts never get committed. It does not exist until the app first saves something.
 - **What it holds:**
   - `users`: per account (keyed by lower-case email) the name, email, role (`RC`, `VC` or `SU`), a **salted PBKDF2-SHA256 password hash plus its salt** (never the plain password), `shipping_address` and `billing_address` (name, street, apt, city, state, ZIP), `payment_card` (**summary only**: cardholder, brand, last 4 digits, expiry month/year; the full number and CVV are never stored), `llm_prefs` (AI preferences), `purchase_count`, `total_spent`, `warnings`, `suspended`, and optionally `face_templates`.
-  - `orders`: a list of orders per user email (order number, date, status, book ids, `total` = merchandise after discount and before tax, the discount applied, and for orders placed through checkout also `subtotal`, `tax_rate`, `tax_amount`, `tax_note`, `grand_total`, the shipping and billing addresses, and the card summary). Only signed-in customers can check out.
+  - `orders`: a list of orders per user email (order number, date, status (`processing`, `ready to ship`, `shipped` or `delivered`), progress, book ids, `total` = merchandise after discount and before tax, the discount applied, and for orders placed through checkout also `subtotal`, `tax_rate`, `tax_amount`, `tax_note`, `grand_total`, the shipping and billing addresses, and the card summary). Only signed-in customers can check out, and super-users can't. Guest orders are kept in a separate `guest_orders` list with the contact email.
   - `reviews`: a list of reviews per book id (author name and email, stars, the masked comment, verified-buyer flag, weight, date).
   - `taboo_words`: the moderation word list.
   - `next_order`: the next order number (starts at 1001).

@@ -3,7 +3,8 @@
 There is one shell for everybody. Its tabs follow the session: visitors get
 Home / Search / Ask / Cart / Sign in, and signed-in users get Orders and
 Account in place of Sign in. Guests can buy too, but have no history.
-Super-users also get Add book (issue #14).
+Super-users run the store instead of shopping: their bar is Home / Search /
+Ask / Financials / Add book / Account, with no Cart or Orders.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from .pages.add_book import AddBookPage
 from .pages.book import BookPage
 from .pages.cart import CartPage
 from .pages.chat import ChatPage
+from .pages.financials import FinancialsPage
 from .pages.home import HomePage
 from .pages.orders import OrdersPage
 from .session import Session
@@ -29,9 +31,17 @@ USER_TABS = [
     ("orders", "Orders", "bag"),
     ("account", "Account", "user"),
 ]
-SU_TABS = [*USER_TABS[:-1], ("addbook", "Add book", "book_plus"), USER_TABS[-1]]
+SU_TABS = [
+    ("home", "Home", "home"),
+    ("search", "Search", "search"),
+    ("ask", "Ask", "bubble"),
+    ("financials", "Financials", "chart"),
+    ("addbook", "Add book", "book_plus"),
+    ("account", "Account", "user"),
+]
 _MEMBERS_ONLY = {"orders", "account"}
-_SU_ONLY = {"addbook"}
+_SU_ONLY = {"addbook", "financials"}
+_NOT_SU = {"cart", "orders"}  # super-users don't shop
 
 
 class AppShell(Page):
@@ -53,6 +63,7 @@ class AppShell(Page):
         self.account = AccountPage(session)
         self.book = BookPage(session)
         self.add_book = AddBookPage(session)
+        self.financials = FinancialsPage(session)
         self._pages = {
             "home": self.home,
             "ask": self.chat,
@@ -61,6 +72,7 @@ class AppShell(Page):
             "account": self.account,
             "book": self.book,
             "addbook": self.add_book,
+            "financials": self.financials,
         }
         self._book_from = "home"  # tab to return to from the book page
         for page in self._pages.values():
@@ -96,13 +108,11 @@ class AppShell(Page):
         return next(k for k, page in self._pages.items() if page is self.stack.currentWidget())
 
     def show_tab(self, key: str) -> None:
-
-
         if key == "signin" or (key in _MEMBERS_ONLY and not self.session.signed_in):
             self.nav.set_current(self.current_tab())
             self.sign_in_requested.emit()
             return
-        if key in _SU_ONLY and not self._is_su():
+        if (key in _SU_ONLY and not self._is_su()) or (key in _NOT_SU and self._is_su()):
             self.nav.set_current(self.current_tab())
             return
         if key == "search":
@@ -160,6 +170,10 @@ class AppShell(Page):
         else:
             self.nav.set_items(USER_TABS if self.session.signed_in else GUEST_TABS)
         current = self.current_tab()
-        if (current in _MEMBERS_ONLY and not self.session.signed_in) or (current in _SU_ONLY and not self._is_su()):
+        if (
+            (current in _MEMBERS_ONLY and not self.session.signed_in)
+            or (current in _SU_ONLY and not self._is_su())
+            or (current in _NOT_SU and self._is_su())
+        ):
             current = "home"
         self.show_tab(current)

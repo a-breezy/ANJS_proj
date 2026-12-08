@@ -108,10 +108,10 @@ class BookPage(Page):
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
-        self.add_btn.setVisible(True)  # guests can buy too
+        self.add_btn.setVisible(self.session.can_shop)  # guests can buy too; super-users can't
         self.sign_in_btn.setVisible(not self.session.signed_in)
 
     def _add_to_cart(self) -> None:
-        if self.book is not None:
+        if self.book is not None and self.session.can_shop:
             self.session.add_to_cart(self.book)
             self.added.show()

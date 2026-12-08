@@ -9,6 +9,9 @@ from .data import Book, Order, User
 from .store import Store
 
 
+SU_NO_SHOPPING = "Super-users manage the store and can't buy books. Use a customer account to shop."
+
+
 class Session(QObject):
     user_changed = Signal()
     cart_changed = Signal()
@@ -25,8 +28,16 @@ class Session(QObject):
     def signed_in(self) -> bool:
         return self.user is not None
 
+    @property
+    def can_shop(self) -> bool:
+        """Super-users run the store, so they don't shop: no cart, no checkout."""
+        return self.user is None or not self.user.can_manage_books
+
     def sign_in(self, user: User) -> None:
         self.user = user
+        if not self.can_shop:
+            self.cart.clear()  # a cart filled as a guest doesn't follow an SU in
+            self.cart_changed.emit()
         self.user_changed.emit()
         self.orders_changed.emit()
 
@@ -58,9 +69,14 @@ class Session(QObject):
         new_role = record.get("role", self.user.role)
         if new_role != self.user.role:
             self.user = User(name=self.user.name, email=self.user.email, role=new_role)
+            if not self.can_shop:
+                self.cart.clear()
+                self.cart_changed.emit()
             self.user_changed.emit()
 
     def add_to_cart(self, book: Book) -> None:
+        if not self.can_shop:
+            raise PermissionError(SU_NO_SHOPPING)
         self.cart.append(book)
         self.cart_changed.emit()
 
@@ -112,7 +128,10 @@ class Session(QObject):
         summary from billing.clean_card (never a number or CVV). The billing
         ZIP sets the sales tax. Guests (no user, or a visitor) pay full price
         and the order is kept apart from every account; ``contact_email`` is
-        required for them. Returns None for an empty cart."""
+        required for them. Returns None for an empty cart. Super-users can't
+        check out (PermissionError)."""
+        if not self.can_shop:
+            raise PermissionError(SU_NO_SHOPPING)
         if not self.cart:
             return None
         if self.user is None or self.user.is_visitor:
