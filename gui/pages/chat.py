@@ -13,7 +13,7 @@ import threading
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
-from .. import catalog_admin, chat_actions, data, llm
+from .. import catalog_admin, chat_actions, data, llm, rag
 from ..session import Session
 from ..widgets import Page, make_button, make_label, scroll_column
 
@@ -53,12 +53,25 @@ def _stream(bridge: _Bridge, request_id: int, messages: list[dict], prefs: dict 
 
 
 class Bubble(QWidget):
-    """One chat message, right-aligned for the user and left-aligned for the bot."""
+    """One chat message, right-aligned for the user and left-aligned for the bot.
 
-    def __init__(self, text: str, role: str) -> None:
+    A bot reply can carry a small ``caption`` above its text (how it was answered, see
+    :mod:`gui.rag`). The caption is part of the bubble, never part of the message text."""
+
+    def __init__(self, text: str, role: str, caption: str = "") -> None:
         super().__init__()
-        row = QHBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(4)
+        self.caption = QLabel()
+        self.caption.setProperty("role", "bubble_caption")
+        self.caption.setWordWrap(True)
+        self.caption.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.set_caption(caption)
+        outer.addWidget(self.caption)
+        row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
+        outer.addLayout(row)
         self.label = QLabel()
         self.label.setProperty("role", f"bubble_{role}")
         self.label.setWordWrap(True)
@@ -74,6 +87,10 @@ class Bubble(QWidget):
 
     def set_text(self, text: str) -> None:
         self.label.setText(text)
+
+    def set_caption(self, caption: str) -> None:
+        self.caption.setText(caption)
+        self.caption.setVisible(bool(caption))
 
 
 def _strip_all(text: str, streaming: bool = False) -> str:
@@ -91,6 +108,8 @@ class ChatPage(Page):
         self._request_id = 0
         self._pending: Bubble | None = None
         self._reply = ""
+        self._hits: list[rag.Chunk] = []  # the document chunks the pending reply is built from ([] = LLM)
+        self._book_flow = False  # an SU is giving the assistant a new book's details
         self._bridge = _Bridge(self)
         self._bridge.chunk.connect(self._on_chunk)
         self._bridge.failed.connect(self._on_failed)
@@ -154,6 +173,8 @@ class ChatPage(Page):
         """Start a new conversation (any reply still streaming is ignored)."""
         self._request_id += 1
         self._pending = None
+        self._hits = []
+        self._book_flow = False
         self._history.clear()
         while self.messages.count():
             widget = self.messages.takeAt(0).widget()
@@ -183,6 +204,7 @@ class ChatPage(Page):
 
         self._pending = Bubble("Thinking…", "bot")
         self._reply = ""
+        self._hits = []
         self.messages.addWidget(self._pending)
         self._set_busy(True)
         self._scroll_to_end()
@@ -200,30 +222,54 @@ class ChatPage(Page):
             self._on_chunk(self._request_id, answer)
             self._on_done(self._request_id)
             return
+
+        # Local documents first (see gui.rag). Requests to do something (add to cart, add a
+        # book) skip this and go to the model, which has the role's action rules.
+        self._hits = self._document_hits(text)
+        self._pending.set_caption(rag.label(self._hits))
         prefs = self._prefs()
-        purchased = (
-            [book for book, _order in self.session.purchases]
-            if role in ("RC", "VC")
-            else []
-        )
-        messages = [
-            {
-                "role": "system",
-                "content": llm.system_prompt(
-                    data.BOOKS,
-                    purchased,
-                    role=role,
-                    orders=self.session.orders if role in ("RC", "VC") else (),
-                    query=text,
-                    prefs=prefs,
-                    financial_summary=report,
-                ),
-            },
-            *self._history[-llm.MAX_HISTORY_MESSAGES:],
-        ]
+        if self._hits:
+            use_report = report if any(c.su_only for c in self._hits) else None
+            messages = rag.build_messages(self._hits, self._history, use_report)
+            prefs = {"creativity": "focused"}  # stick to the documents
+        else:
+            purchased = (
+                [book for book, _order in self.session.purchases]
+                if role in ("RC", "VC")
+                else []
+            )
+            messages = [
+                {
+                    "role": "system",
+                    "content": llm.system_prompt(
+                        data.BOOKS,
+                        purchased,
+                        role=role,
+                        orders=self.session.orders if role in ("RC", "VC") else (),
+                        query=text,
+                        prefs=prefs,
+                        financial_summary=report,
+                    ),
+                },
+                *self._history[-llm.MAX_HISTORY_MESSAGES:],
+            ]
         threading.Thread(target=_stream, args=(self._bridge, self._request_id, messages, prefs), daemon=True).start()
 
     # --- internals --------------------------------------------------------
+    def _document_hits(self, text: str) -> list[rag.Chunk]:
+        """Chunks of the local documents that answer ``text``; [] for an action request or no match.
+
+        Super-user documents are searched only when the store says the signed-in user is an active SU."""
+        is_su = rag.can_see_su_docs(self.session.store, self.session.user)
+        if rag.is_action_request(text, in_book_flow=self._book_flow and is_su):
+            if is_su and not text.rstrip().endswith("?"):
+                self._book_flow = True
+            return []
+        try:
+            return rag.retrieve(text, include_su=is_su)
+        except Exception:  # noqa: BLE001 - a broken docs folder must never break chat
+            return []
+
     def _prefs(self) -> dict:
         """The signed-in user's AI preferences, read fresh so changes apply to the next message."""
         user = self.session.user
@@ -269,6 +315,17 @@ class ChatPage(Page):
     def _on_failed(self, request_id: int, message: str) -> None:
         if request_id != self._request_id or self._pending is None:
             return
+        if self._hits:
+            # The documents were found; only the model that words the answer is down, so
+            # show the best passage as written, under the same RAG label.
+            shown = f"{rag.passage(self._hits)}\n\n*The assistant could not word an answer: {message}*"
+            self._pending.set_text(shown)
+            self._history.append({"role": "assistant", "content": rag.passage(self._hits)})
+            self._pending = None
+            self._set_busy(False)
+            self._scroll_to_end()
+            return
+        self._pending.set_caption("")
         self._pending.label.setProperty("role", "bubble_error")
         self._pending.label.setTextFormat(Qt.TextFormat.PlainText)
         self._pending.set_text(message)
@@ -281,7 +338,7 @@ class ChatPage(Page):
     def _on_done(self, request_id: int) -> None:
         if request_id != self._request_id or self._pending is None:
             return
-        text = self._finish_reply(self._reply)
+        text = self._finish_reply(self._reply, act=not self._hits)
         self._history.append({"role": "assistant", "content": text})
         if not text:
             self._pending.set_text("(The model didn't reply. Try asking another way.)")
@@ -291,13 +348,15 @@ class ChatPage(Page):
         self._set_busy(False)
         self._scroll_to_end()
 
-    def _finish_reply(self, raw: str) -> str:
+    def _finish_reply(self, raw: str, act: bool = True) -> str:
         """Carry out any cart request in the model's reply and return the text to show.
 
         The customer only sees what actually happened: confirmations come from the app,
         and a claim that the cart changed, with no request behind it, gets a warning.
         """
         shown = _strip_all(raw)
+        if not act:  # an answer from the documents never changes the cart or opens a form
+            return shown
         book_line = self._book_draft_line(raw)
         if book_line:
             shown = "\n\n".join(part for part in [shown, book_line] if part)
@@ -330,6 +389,7 @@ class ChatPage(Page):
         existing = catalog_admin.find_duplicate(fields["title"], fields["author"])
         if existing is not None:
             return f"“{existing.title}” by {existing.author} is already in the catalogue, so I didn't fill in the form."
+        self._book_flow = False
         self.book_draft_ready.emit(draft)
         return (
             f"I've filled in the **Add book** form for “{fields['title']}” by {fields['author']} "
