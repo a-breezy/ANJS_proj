@@ -16,7 +16,7 @@ from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
-from . import llm, reports
+from . import llm, rag, reports
 from .data import User, book_by_id
 from .store import STATUS_FLOW, Store
 
@@ -293,8 +293,20 @@ def ai_report(store: Store, actor: User | None, today: date | None = None) -> di
     return report
 
 
-def ai_messages(report: dict) -> list[dict]:
-    """Chat messages asking the model for growth ideas from ``report``."""
+def playbook_text(report: dict) -> str:
+    """The parts of the revenue playbook (docs/su/ai_suggestions.md) that fit this report's insights.
+    It is general advice with no figures, so it holds no customer data."""
+    query = " ".join(map(str, report.get("rule_based_insights", []))) or "revenue growth"
+    try:
+        chunks = rag.playbook_chunks(query)
+    except Exception:  # noqa: BLE001 - missing docs must not stop the insights
+        return ""
+    return "\n\n".join(f"{c.heading}: {c.text}" for c in chunks)
+
+
+def ai_messages(report: dict, playbook: bool = True) -> list[dict]:
+    """Chat messages asking the model for growth ideas from ``report``, grounded in the revenue playbook."""
+    advice = playbook_text(report) if playbook else ""
     system = "\n".join([
         "You are a business analyst for a small online bookstore.",
         "Use only the JSON report below. Do not invent figures, and do not confuse revenue with profit.",
@@ -302,6 +314,7 @@ def ai_messages(report: dict) -> list[dict]:
         "",
         "Report:",
         json.dumps(report, separators=(",", ":")),
+        *(["", "Playbook of levers to draw on (general advice, no figures; pick the ones the report supports):", advice] if advice else []),
     ])
     user = (
         "Give 5 short, concrete suggestions to grow revenue and help customers buy more, "

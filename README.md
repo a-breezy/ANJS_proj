@@ -8,6 +8,7 @@ CCNY Fall 2026 (CSC 322, Software Engineering) team project (repo `ANJS_proj`): 
 - [Technologies](#technologies)
 - [How to use this app](#how-to-use-this-app)
 - [Roles](#roles)
+- [Ask: answers from local documents (RAG)](#ask-answers-from-local-documents-rag)
 - [Review and moderation rules](#review-and-moderation-rules)
 - [How user data is stored](#how-user-data-is-stored)
 - [Book catalogue](#book-catalogue)
@@ -23,6 +24,7 @@ CCNY Fall 2026 (CSC 322, Software Engineering) team project (repo `ANJS_proj`): 
 - Book reviews and star ratings with taboo-word moderation, warnings, suspensions and verified-buyer weighting.
 - Super-user tools: To-Order / No-Order lists, taboo-word list, suspended accounts.
 - **Ask:** chat with a local LLM (through Ollama) that knows the catalogue and, for signed-in users, their purchases and billing totals. For a super-user it also gets a bookstore financial summary (orders, sales, discounts, books sold).
+- **Ask answers from the store's own documents first** (`docs/`), and says so: each reply is labelled *Answered via RAG · source: …* or *Answered by the LLM (no local document matched)*. See [RAG](#ask-answers-from-local-documents-rag).
 - Two colour themes (dark navy/yellow and light mint), phone-sized or full desktop window.
 - Search over titles, authors, subjects and descriptions that ranks title hits first and corrects misspellings.
 
@@ -34,7 +36,7 @@ Not built yet: real payment processing (cards are validated but never charged), 
 - A **local JSON file** (`.data/store.json`) for accounts, orders and reviews. It stands in for a real backend; see [How user data is stored](#how-user-data-is-stored).
 - **Ollama** running a local LLM (default `llama3.2:3b`) for the Ask tab. No cloud API.
 - **OpenCV and YOLO** (via `ultralytics`) for Face ID login: YOLO detects the face, OpenCV's YuNet and SFace models produce a 128-number face template.
-- **SQLite FTS5** (in memory) for catalogue search.
+- **SQLite FTS5** (in memory) for catalogue search and for retrieving passages from `docs/` (RAG).
 - Catalogue data from Project Gutenberg and Open Library.
 
 ## How to use this app
@@ -81,6 +83,7 @@ cp .env.example .env
 | `ANJS_CATALOG` | (unset) | Set to `sample` to use 8 invented test books instead of the 100-book catalogue. Also used automatically if `catalog/catalog.json` is missing. Not listed in `.env.example`; set it in your shell. |
 | `ANJS_LLM_HOST` | `http://localhost:11434` | Where the Ollama server is. |
 | `ANJS_LLM_MODEL` | `llama3.2:3b` | Which Ollama model the Ask tab uses. |
+| `ANJS_RAG_MIN_SCORE` | `3.0` | How well a passage in `docs/` must match a question before Ask answers from it (see [RAG](#ask-answers-from-local-documents-rag)). Higher is stricter. |
 | `ANJS_MODELS_DIR` | `.data/models` | Folder with the three Face ID model files (relative paths start at the project root). |
 | `ANJS_YOLO_MODEL` | `yolov8n-face.pt` | YOLO face detector file name. |
 | `ANJS_YUNET_MODEL` | `face_detection_yunet_2023mar.onnx` | YuNet landmark model file name. |
@@ -195,6 +198,24 @@ The **Add book** tab has a form for the title, author, price, category (pick a s
 - **Use the assistant** opens the Ask tab. Tell the assistant about the book (for example "add Dune by Frank Herbert, $12.99, science fiction"). It asks for anything that's missing (title, author, price, category and description are all required) and then fills in the Add book form for you.
 
 Nothing is saved until you press **Add book**, and the app checks every field again however it was filled. New books get ids from 1,000,000 up, so they never clash with catalogue ids, and are saved to `catalog/user_books.json` (the generated `catalog.json` is never rewritten). They appear in Home, the category chips, search and the Ask catalogue straight away, without a restart.
+
+## Ask: answers from local documents (RAG)
+
+The `docs/` folder holds the store's own documents as short Markdown files: `store_info.md`, `policies.md` (store hours, checkout, tax, shipping, returns), `membership.md` (RC and VIP rules), `reviews_policy.md`, `team.md` and `faq.md`. Three more are for super-users only, in `docs/su/`: `financial_reports.md` (how the Financials tab works), `ai_suggestions.md` (a playbook of revenue levers) and `adding_books.md`. Documents hold rules and how-tos, never store figures: revenue and other numbers come only from the live Financials report.
+
+How the Ask tab uses them (`gui/rag.py`, `gui/pages/chat.py`):
+
+1. Every `##` section of every `docs/*.md` file is a passage, indexed in memory with SQLite FTS5 and ranked with BM25. Nothing outside `docs/` is ever read.
+2. A question is "about the documents" when its best passage scores at least `ANJS_RAG_MIN_SCORE` (default **3.0**). The default was calibrated on the questions in `tests/rag_questions.json` (18 should-hit and 13 should-miss questions fall on the right side of it: the best miss scores 1.2 and the weakest hit 4.0).
+3. If so, the model is told to answer **only** from the top 3 passages, and the reply is labelled **`Answered via RAG · source: faq.md, policies.md`**.
+4. If not, the question goes to the model as before and the reply is labelled **`Answered by the LLM (no local document matched)`**.
+5. The label is a caption the app puts above the reply. The model never writes it, and it is not sent back to the model with the conversation.
+6. With Ollama off, finding the passage still works: the best passage is shown as written under the RAG label, with a short note about the model. Only a question with no matching document shows the usual "start Ollama" error.
+7. `docs/su/` is searched only when the store says the signed-in user is an active super-user. Customers and guests never see it, even if they ask about the same topic.
+8. Requests to *do* something (such as "add it to my cart", or a super-user's "add the book Dune by Frank Herbert, ...") skip the documents and reach the model with its normal action rules, so they still work. Questions about how to do something ("How do I add a book?") are answered from the documents.
+9. For a super-user, **Generate AI insights** in Financials also feeds the matching parts of the revenue playbook to the model next to the aggregated report (still no names or emails).
+
+To add knowledge, add or edit a `.md` file (short paragraphs under `##` headings), then add a hit question and run the tests; if a question ends up on the wrong side of the threshold, adjust the wording or `ANJS_RAG_MIN_SCORE`.
 
 ## Review and moderation rules
 
