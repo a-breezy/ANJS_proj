@@ -368,7 +368,10 @@ class Store:
                 raise ValueError("Account suspended. Contact a Super-User (SU) to reactivate.")
             role = user["role"] if user else "RC"
             billing = checkout.get("billing_address")
-            priced = quote(books, role, (billing or {}).get("zip", ""))
+            priced = quote(
+                books, role, (billing or {}).get("zip", ""),
+                checkout.get("shipping_method", "standard"),
+            )
             final_total = float(priced.taxable)  # merchandise total, before tax
 
             order = {
@@ -388,6 +391,8 @@ class Store:
                     "tax_amount": float(priced.tax_amount),
                     "tax_note": priced.tax_note,
                     "grand_total": float(priced.grand_total),
+                    "shipping_method": priced.shipping_method,
+                    "shipping_fee": float(priced.shipping_fee),
                     "shipping_address": _pick(checkout.get("shipping_address"), ADDRESS_FIELDS),
                     "billing_address": _pick(billing, ADDRESS_FIELDS),
                     "payment_card": _pick(card, CARD_SUMMARY_KEYS),
@@ -433,7 +438,10 @@ class Store:
         email = contact_email.strip().lower()
 
         def place(data: dict) -> dict:
-            priced = quote(books, "VS", (billing or {}).get("zip", ""))
+            priced = quote(
+                books, "VS", (billing or {}).get("zip", ""),
+                checkout.get("shipping_method", "standard"),
+            )
             order = {
                 "number": data["next_order"],
                 "placed": date.today().isoformat(),
@@ -449,6 +457,8 @@ class Store:
                 "tax_amount": float(priced.tax_amount),
                 "tax_note": priced.tax_note,
                 "grand_total": float(priced.grand_total),
+                "shipping_method": priced.shipping_method,
+                "shipping_fee": float(priced.shipping_fee),
                 "shipping_address": _pick(checkout.get("shipping_address"), ADDRESS_FIELDS),
                 "billing_address": _pick(billing, ADDRESS_FIELDS),
                 "payment_card": _pick(card, CARD_SUMMARY_KEYS),

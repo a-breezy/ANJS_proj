@@ -96,6 +96,7 @@ class Session(QObject):
         billing_address: dict | None = None,
         payment_card: dict | None = None,
         contact_email: str | None = None,
+        shipping_method: str = "standard",
     ) -> Order | None:
         """Place the order for the cart and clear it.
 
@@ -125,6 +126,7 @@ class Session(QObject):
                         "shipping_address": shipping_address,
                         "billing_address": billing_address,
                         "payment_card": payment_card,
+                        "shipping_method": shipping_method,
                     },
                 )
             )
@@ -133,11 +135,12 @@ class Session(QObject):
             return order
 
         details = None
-        if shipping_address or billing_address or payment_card:
+        if shipping_address or billing_address or payment_card or shipping_method != "standard":
             details = {
                 "shipping_address": shipping_address,
                 "billing_address": billing_address,
                 "payment_card": payment_card,
+                "shipping_method": shipping_method,
             }
         order = ReceiptOrder.from_record(
             self.store.add_order(self.user.email, [book.id for book in self.cart], details)
