@@ -109,20 +109,11 @@ class HomePage(Page):
         col.addWidget(self.reco_box)
 
         # Category chips, in a row that scrolls sideways when they don't fit
-        chip_row = HorizontalRow(40)
-        chip_row.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        group = QButtonGroup(self)
-        group.setExclusive(True)
-        chips = []
-        for name in data.CATEGORIES:
-            chip = make_button(name.replace("&", "&&"), "chip", height=38)  # "&" alone marks a shortcut key
-            chip.setCheckable(True)
-            chip.setChecked(name == "All")
-            chip.clicked.connect(lambda _=False, n=name: self._set_category(n))
-            group.addButton(chip)
-            chips.append(chip)
-        chip_row.set_widgets(chips)
-        col.addWidget(chip_row)
+        self.chip_row = HorizontalRow(40)
+        self.chip_row.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.chip_group: QButtonGroup | None = None
+        self._build_chips()
+        col.addWidget(self.chip_row)
 
         self.section_title = make_label("Bestsellers", "h2")
         col.addWidget(self.section_title)
@@ -155,6 +146,11 @@ class HomePage(Page):
     def reset(self) -> None:
         self.search.clear()
 
+    def catalog_changed(self) -> None:
+        """An SU added a book: new category chips, and the book in the grid and search."""
+        self._build_chips()
+        self._refresh_books()
+
     def refresh(self) -> None:
         """Show or hide the personal sections for the current session."""
         user = self.session.user
@@ -172,6 +168,23 @@ class HomePage(Page):
         self._refresh_books()
 
     # --- internals --------------------------------------------------------
+    def _build_chips(self) -> None:
+        if self._category not in data.CATEGORIES:
+            self._category = "All"
+        if self.chip_group is not None:
+            self.chip_group.deleteLater()
+        self.chip_group = QButtonGroup(self)
+        self.chip_group.setExclusive(True)
+        self.chips: dict[str, object] = {}
+        for name in data.CATEGORIES:
+            chip = make_button(name.replace("&", "&&"), "chip", height=38)  # "&" alone marks a shortcut key
+            chip.setCheckable(True)
+            chip.setChecked(name == self._category)
+            chip.clicked.connect(lambda _=False, n=name: self._set_category(n))
+            self.chip_group.addButton(chip)
+            self.chips[name] = chip
+        self.chip_row.set_widgets(list(self.chips.values()))
+
     def _rebuild_recommendations(self) -> None:
         if not self.session.signed_in:
             return

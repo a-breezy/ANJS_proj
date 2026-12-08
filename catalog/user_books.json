@@ -1,0 +1,14 @@
+{
+  "books": [
+    {
+      "id": 1000000,
+      "title": "What is the What: A Memoir of War, Loss, and Survival",
+      "author": "Dave Eggers",
+      "price": 13.0,
+      "category": "History & memoir",
+      "description": "This memoir recounts the true story of Salva Mathok, a young Sudanese boy who survived the brutal civil war in his homeland and went on to found the non-profit organization Save the Children. Written by Dave Eggers, the book offers a powerful and emotional account of one man's journey. It is a must-read for those interested in memoirs, history, and human rights. Fans of Eggers' other works will also appreciate this thought-provoking and well-researched book.",
+      "added_by": "awilk@gmail.com",
+      "added_on": "2026-12-07"
+    }
+  ]
+}

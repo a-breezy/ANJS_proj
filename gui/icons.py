@@ -86,6 +86,16 @@ def _bubble(p: QPainter) -> None:
     _polyline(p, (8.5, 16.5), (8.5, 20.5), (12.5, 16.5))
 
 
+def _book_plus(p: QPainter) -> None:
+    # An open book with a plus: "add a book"
+    _polyline(p, (12, 6.5), (12, 20))
+    _polyline(p, (12, 6.5), (8, 5), (3, 5), (3, 18.5), (8, 18.5), (12, 20))
+    _polyline(p, (12, 20), (14.5, 19))
+    _polyline(p, (12, 6.5), (16, 5), (21, 5), (21, 11.5))
+    p.drawLine(QPointF(18.5, 14.5), QPointF(18.5, 21.5))
+    p.drawLine(QPointF(15, 18), QPointF(22, 18))
+
+
 def _check(p: QPainter) -> None:
     _polyline(p, (5, 12.5), (10, 17.5), (19, 7))
 
@@ -106,6 +116,7 @@ _ICONS = {
     "face": _face,
     "chevron_left": _chevron_left,
     "bubble": _bubble,
+    "book_plus": _book_plus,
     "check": _check,
     "info": _info,
 }

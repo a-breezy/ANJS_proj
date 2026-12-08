@@ -15,6 +15,10 @@ from pathlib import Path
 
 CATALOG_DIR = Path(__file__).resolve().parents[1] / "catalog"
 CATALOG_FILE = CATALOG_DIR / "catalog.json"
+# Books an SU added in the app (see gui.catalog_admin). Kept apart from the
+# generated catalog.json so rebuilding the catalogue never loses them.
+USER_BOOKS_FILE = Path(os.environ.get("ANJS_USER_BOOKS", CATALOG_DIR / "user_books.json"))
+LOCAL_ID_START = 1_000_000  # local book ids never collide with Gutenberg ids
 
 
 @dataclass(frozen=True)
@@ -148,27 +152,28 @@ SAMPLE_BOOKS = [
 SAMPLE_CATEGORIES = ["Fiction", "Non-fiction", "Textbooks"]
 
 
+def _book_from_record(r: dict) -> Book:
+    return Book(
+        id=r["id"],
+        title=r["title"],
+        author=r["author"],
+        price=r["price"],
+        category=r["category"],
+        cover=r["id"] % 4,
+        description=r.get("description", ""),
+        rating=r.get("rating"),
+        rating_count=r.get("rating_count", 0),
+        year=r.get("year"),
+        subjects=tuple(r.get("subjects", ())),
+        downloads=r.get("downloads", 0),
+        cover_image=r.get("cover_image", ""),
+    )
+
+
 def load_catalog(path: Path = CATALOG_FILE) -> tuple[list[Book], list[str]]:
     """Books (most downloaded first) and category names from ``catalog.json``."""
     raw = json.loads(path.read_text(encoding="utf-8"))
-    books = [
-        Book(
-            id=r["id"],
-            title=r["title"],
-            author=r["author"],
-            price=r["price"],
-            category=r["category"],
-            cover=r["id"] % 4,
-            description=r.get("description", ""),
-            rating=r.get("rating"),
-            rating_count=r.get("rating_count", 0),
-            year=r.get("year"),
-            subjects=tuple(r.get("subjects", ())),
-            downloads=r.get("downloads", 0),
-            cover_image=r.get("cover_image", ""),
-        )
-        for r in raw["books"]
-    ]
+    books = [_book_from_record(r) for r in raw["books"]]
     # Most downloaded first; Open Library's rating count breaks ties (and stands in
     # when Gutendex was down during the import and every download count is 0).
     books.sort(key=lambda b: (b.downloads, b.rating_count), reverse=True)
@@ -179,8 +184,45 @@ if os.environ.get("ANJS_CATALOG", "") != "sample" and CATALOG_FILE.is_file():
     BOOKS, _categories = load_catalog()
 else:
     BOOKS, _categories = SAMPLE_BOOKS, SAMPLE_CATEGORIES
+BOOKS = list(BOOKS)  # never the SAMPLE_BOOKS list itself: added books are appended here
 CATEGORIES = ["All", *_categories]
 _BY_ID = {b.id: b for b in BOOKS}
+
+
+def load_user_books(path: Path | None = None) -> list[Book]:
+    """Books saved by an SU (``catalog/user_books.json``); [] if there are none yet."""
+    path = path or USER_BOOKS_FILE
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    return [_book_from_record(r) for r in raw.get("books", [])]
+
+
+def register_book(book: Book) -> None:
+    """Make ``book`` part of the running catalogue: lists, category chips and search.
+
+    Lists are changed in place, so modules that imported BOOKS or CATEGORIES see it."""
+    if book.id in _BY_ID:
+        raise ValueError(f"Book id {book.id} is already in the catalogue.")
+    BOOKS.append(book)
+    _BY_ID[book.id] = book
+    if book.category not in CATEGORIES:
+        CATEGORIES.append(book.category)
+    from . import search
+
+    search.reset_index()
+
+
+# The real catalogue always includes the SU's books. The sample catalogue
+# (tests) only does when ANJS_USER_BOOKS points somewhere on purpose.
+if os.environ.get("ANJS_CATALOG", "") != "sample" or "ANJS_USER_BOOKS" in os.environ:
+    for _book in load_user_books():
+        if _book.id not in _BY_ID:
+            BOOKS.append(_book)
+            _BY_ID[_book.id] = _book
+            if _book.category not in CATEGORIES:
+                CATEGORIES.append(_book.category)
 
 
 def book_by_id(book_id: int) -> Book | None:

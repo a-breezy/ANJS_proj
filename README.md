@@ -130,27 +130,44 @@ python -m gui --theme mint     # start in the light mint theme
 | Visitor (guest) | Not signed in | Browse, search, and buy as a guest (no order history). |
 | **RC** (Registered Customer) | Everyone who signs up | Buy, order history, review books, Ask tab. |
 | **VC** (VIP Customer) | An RC who has made **more than 3 purchases** or spent **more than $200** | Everything an RC can, plus **10% off** every order. Promotion happens automatically at checkout. |
-| **SU** (Super-User) | Created from the command line | Everything above, plus the moderation tools below and the financial summary in the Ask tab. |
+| **SU** (Super-User) | The first one from the command line, then by another SU in the app | Everything above, plus adding books, managing SU accounts, the moderation tools below and the financial summary in the Ask tab. |
 
 ### Making a super-user
 
-Public sign-up only ever creates RC accounts. To create an SU, run this from the project root:
+Public sign-up only ever creates RC accounts, so the **first** SU is made from the command line. From the project root, either create a new SU account:
 
 ```bash
-python scripts/create_su.py
+.venv/bin/python scripts/create_su.py
 ```
 
-It prompts for a name, an email and a password, refuses an email that already exists, and creates the account with role SU. Sign in with it as usual. 
+It prompts for a name, an email and a password, refuses an email that already exists, and creates the account with role SU. Or sign up in the app as usual, then promote that account:
+
+```bash
+.venv/bin/python scripts/create_su.py --promote you@example.com
+```
+
+Sign in (or sign out and back in) to get the SU tools. After that, an SU can make more SUs in the app: **Account → SU tools → Accounts** lists every account, with **Make super-user** and **Remove super-user role** buttons and a form to create a new SU account. An SU can't remove their own SU role, and the last SU can't be removed, so the store always keeps at least one.
 
 ### What the SU sees
 
-On the **Account** tab, an SU gets an extra button, **SU: Order Lists & Taboo Words**, which opens a dialog with three tabs:
+An SU gets an extra **Add book** tab in the bottom bar (see [Adding books](#adding-books-su)). On the **Account** tab, an SU also gets a **SU tools: orders, taboo words, accounts** button, which opens a dialog with four tabs:
 
 - **Order Lists:** the **To-Order** list (books with more than 3 reviews and a weighted average above 4.0) and the **No-Order** list (more than 3 reviews and a weighted average below 2.0).
 - **Taboo Words:** add or remove words from the moderation list.
 - **Suspended Users:** reactivate a suspended account (this also resets its warnings to 0).
+- **Accounts:** make a customer an SU, turn an SU back into a registered customer, or create a new SU account.
 
 In the **Ask** tab, an SU is given a bookstore financial summary (total orders, total sales, total discounts and books sold, computed from every stored order) and the assistant is told to use only those figures for business analysis. Remember it is a small local model, so double-check any numbers it quotes against the Orders data.
+
+### Adding books (SU)
+
+The **Add book** tab has a form for the title, author, price, category (pick a shelf or type a new one), year (optional) and description. Three helpers fill it in:
+
+- **Find online** looks the title and author up on [Open Library](https://openlibrary.org) and fills in the description and year.
+- **Write with AI** asks the local model for a short description from the title, author and category.
+- **Use the assistant** opens the Ask tab. Tell the assistant about the book (for example "add Dune by Frank Herbert, $12.99, science fiction"). It asks for anything that's missing (title, author, price, category and description are all required) and then fills in the Add book form for you.
+
+Nothing is saved until you press **Add book**, and the app checks every field again however it was filled. New books get ids from 1,000,000 up, so they never clash with catalogue ids, and are saved to `catalog/user_books.json` (the generated `catalog.json` is never rewritten). They appear in Home, the category chips, search and the Ask catalogue straight away, without a restart.
 
 ## Review and moderation rules
 
@@ -176,7 +193,7 @@ This is a **local prototype store, not production security.**
   - `next_order`: the next order number (starts at 1001).
 - **Face templates** are up to 4 scans per account, each a vector of 128 numbers saved as plain JSON. They are biometric data stored **unencrypted**, so treat `store.json` as private, never commit it, and delete your template if you do not want it kept (see FACE_ID_SETUP.md). Matching compares a new scan with each template by cosine similarity (`gui/face_login.py`).
 - **Writes** go to a temporary file (`store.tmp`) that is then renamed over `store.json`, so a crash mid-save cannot leave a half-written file.
-- **The catalogue is separate:** `catalog/catalog.json` and `catalog/covers/` are committed to the repo and read-only at runtime. See [Book catalogue](#book-catalogue).
+- **The catalogue is separate:** `catalog/catalog.json` and `catalog/covers/` are committed to the repo and read-only at runtime. See [Book catalogue](#book-catalogue). The one exception is `catalog/user_books.json`, which holds the books an SU added in the app.
 - **Reset:** close the app and delete `.data/store.json`. All accounts, orders, reviews and face scans are gone (the model files in `.data/models` are separate).
 - **Throwaway store:** run with another folder, for example `ANJS_DATA_DIR=/tmp/anjs-test python -m gui` (PowerShell: `$env:ANJS_DATA_DIR="C:\temp\anjs-test"; python -m gui`).
 
@@ -187,6 +204,7 @@ The store sells 100 public-domain books from [Project Gutenberg](https://www.gut
 - `catalog/selection.toml`: the list of books (Gutenberg number, shelf, display title, author). Edit this to change the catalogue.
 - `catalog/catalog.json` and `catalog/covers/`: built by the import script and committed, so you do not need to run it.
 - `python scripts/build_catalog.py`: fetches any books new to the list (`--refresh` fetches everything again).
+- `catalog/user_books.json`: books an SU added in the app ([Adding books](#adding-books-su)), merged in at start-up. `ANJS_USER_BOOKS` points it somewhere else.
 - Search (`gui/search.py`) covers titles, authors, subjects and descriptions, ranks title matches highest, and corrects misspellings.
 - Without `catalog.json` (or with `ANJS_CATALOG=sample`) the app uses 8 invented sample books, which is what the tests use.
 - On a phone-sized window the book grid shows 2 cards per row, 3 from 540 px and 4 from 760 px (`BREAKPOINTS` in `gui/pages/catalog.py`).

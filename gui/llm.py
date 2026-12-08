@@ -246,6 +246,10 @@ def system_prompt(
 
     if role in ("RC", "VC", "SU", "VS"):
         lines += CART_ACTION_RULES
+    if role == "SU":
+        from .catalog_admin import book_action_rules
+
+        lines += book_action_rules()
 
     if role in ("RC", "VC"):
         order_list = list(orders)
