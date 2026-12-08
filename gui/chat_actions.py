@@ -1,15 +1,18 @@
-"""Cart actions for the Ask chat.
+"""Book suggestions and cart buttons for the Ask chat.
 
-The language model only produces text, so it cannot change the cart by itself.
-This module gives the chat two ways to do it, and in both the *app* makes the
-change and reports it, never the model:
+**The chat never changes the cart.** Only a click on an "Add to cart" button under a
+reply does (see :class:`gui.pages.chat.Bubble`). This module decides *which* books to
+offer a button for, from three sources, always checked against the real catalogue:
 
-1. **Explicit requests** such as "add The Quiet Orchard to my cart" are
-   recognised in the user's own message and handled without calling the model.
-2. **Model requests**: the system prompt (see :mod:`gui.llm`) tells the model to
-   finish a reply with a line like ``[[add_to_cart: 84]]`` (a catalog id or a
-   title). The chat strips that line from what the customer sees and carries it
-   out.
+1. **Model suggestions**: the system prompt (see :mod:`gui.llm`) tells the model to
+   finish a reply with ``[[suggest: 84]]`` (a catalogue id or exact title) for each
+   catalogue book it recommends or answers about. The marker is stripped from what the
+   customer sees and from the history. The old ``[[add_to_cart: 84]]`` spelling is still
+   understood, but only as a suggestion: it never touches the cart.
+2. **Title fallback**: if the model forgot the marker, books whose exact title appears in
+   the reply are offered instead (see :func:`titles_in_text`).
+3. **Explicit requests** such as "add The Quiet Orchard to my cart" are recognised in the
+   user's own message; the app shows that book with a button instead of adding it.
 
 Nothing here depends on Qt, so it is easy to test.
 """
@@ -22,9 +25,10 @@ from dataclasses import dataclass, field
 from . import data
 from .data import Book
 
-MAX_ADDS_PER_REPLY = 5
+MAX_BUTTONS = 3  # "Add to cart" buttons under one reply
+MAX_ADDS_PER_REPLY = 5  # titles parsed from one "add A, B and C to my cart" message
 
-_MARKER = re.compile(r"\[\[\s*add_to_cart\s*:\s*([^\]\n]{1,120}?)\s*\]\]", re.IGNORECASE)
+_MARKER = re.compile(r"\[\[\s*(?:suggest|add_to_cart)\s*:\s*([^\]\n]{1,120}?)\s*\]\]", re.IGNORECASE)
 _OPEN_MARKER = re.compile(r"\[\[[^\]]*$")  # a marker still being streamed
 
 # "add X to my cart", "put X in the basket", "please add X to cart"
@@ -33,6 +37,8 @@ _ADD = re.compile(
     r"(?:to|in|into|on)\s+(?:(?:my|the|your)\s+)?(?:shopping\s+)?(?:cart|basket)\b",
     re.IGNORECASE,
 )
+_GENERIC = {"a book", "book", "books", "some books", "a novel", "novel", "something", "anything", "a title", "any book", "a few books", "some book", "a good book"}
+_QUESTION = re.compile(r"(?:can|could|would|will|does|do|is|are|how|what|why|which|who|where|when|should)\b", re.IGNORECASE)
 _PRONOUNS = {
     "it", "this", "that", "these", "those", "them", "one", "both", "all", "everything",
     "the first", "the second", "the third", "the last", "the first one", "the second one",
@@ -44,35 +50,78 @@ _CART_CLAIM = re.compile(
     re.IGNORECASE,
 )
 
-NOT_ADDED_WARNING = (
-    "⚠️ **Nothing was added to your cart.** I can add a book when you name it, "
-    "for example: “add *The Quiet Orchard* to my cart”."
-)
+NOT_ADDED_NOTE = "Nothing is added to your cart until you tap **Add to cart** on a book."
+TAP_HINT = "Tap **Add to cart** below to add it."
+
+_SENTENCE = re.compile(r"[^.!?\n]*[.!?]*\s*")
 
 
 # --------------------------------------------------------------------------
 # Markers in model replies
 # --------------------------------------------------------------------------
 def strip_markers(text: str, streaming: bool = False) -> str:
-    """``text`` without ``[[add_to_cart: …]]`` lines. While streaming, also hide a half-written one."""
+    """``text`` without ``[[suggest: …]]`` lines. While streaming, also hide a half-written one."""
     text = _MARKER.sub("", text)
     if streaming:
         text = _OPEN_MARKER.sub("", text)
     return text.rstrip()
 
 
-def extract_add_requests(text: str) -> list[str]:
-    """The ids or titles the model asked to add, in order, without duplicates."""
+def extract_suggestions(text: str) -> list[str]:
+    """The ids or titles the model marked, in order, without duplicates."""
     seen: list[str] = []
     for match in _MARKER.finditer(text):
         arg = match.group(1).strip().strip("\"'“”")
         if arg and arg.lower() not in (s.lower() for s in seen):
             seen.append(arg)
-    return seen[:MAX_ADDS_PER_REPLY]
+    return seen
 
 
 def claims_cart_change(text: str) -> bool:
     return bool(_CART_CLAIM.search(text))
+
+
+def remove_cart_claims(text: str) -> tuple[str, bool]:
+    """``text`` without sentences that claim the cart was changed, and whether any were removed."""
+    kept: list[str] = []
+    removed = False
+    for sentence in _SENTENCE.findall(text):
+        if sentence and claims_cart_change(sentence):
+            removed = True
+        else:
+            kept.append(sentence)
+    return "".join(kept).strip(), removed
+
+
+def suggested_books(raw: str, books: Iterable[Book] | None = None) -> list[Book]:
+    """Catalogue books to offer a button for in a model reply (at most :data:`MAX_BUTTONS`).
+
+    Valid markers win; unknown ids and ambiguous titles are ignored. With no valid marker,
+    fall back to exact titles mentioned in the reply."""
+    catalog = list(data.BOOKS if books is None else books)
+    found: list[Book] = []
+    for arg in extract_suggestions(raw):
+        match = resolve_marker_arg(arg, catalog)
+        if len(match) == 1 and match[0].id not in {b.id for b in found}:
+            found.append(match[0])
+    if not found:
+        found = titles_in_text(strip_markers(raw), catalog)
+    return found[:MAX_BUTTONS]
+
+
+def titles_in_text(text: str, books: Iterable[Book]) -> list[Book]:
+    """Books whose full title (or main title before ';'/':') appears as whole words in ``text``.
+
+    Titles shorter than 5 characters are skipped to avoid false positives."""
+    haystack = f" {_norm_keep_the(text)} "
+    hits: list[tuple[int, Book]] = []
+    for book in books:
+        for name in {_norm_keep_the(book.title), _norm_keep_the(re.split(r";|:| or, ", book.title, maxsplit=1, flags=re.IGNORECASE)[0])}:
+            if len(name) >= 5 and (pos := haystack.find(f" {name} ")) >= 0:
+                hits.append((pos, book))
+                break
+    hits.sort(key=lambda h: h[0])
+    return [b for _pos, b in hits]
 
 
 # --------------------------------------------------------------------------
@@ -81,6 +130,10 @@ def claims_cart_change(text: str) -> bool:
 _PUNCT = re.compile(r"[^\w\s]", re.UNICODE)
 _FILLER = re.compile(r"^(?:(?:a|an|the)\s+)?(?:(?:copy|copies)\s+of\s+)?(?:(?:a|an|the)\s+)?(?:book\s+)?(?:called\s+|titled\s+|named\s+)?", re.IGNORECASE)
 _LEADING_ARTICLE = re.compile(r"^(?:the|a|an)\s+")
+
+
+def _norm_keep_the(text: str) -> str:
+    return " ".join(_PUNCT.sub(" ", text.lower()).split())
 
 
 def _norm(text: str) -> str:
@@ -152,9 +205,17 @@ def explicit_add_request(message: str, books: Iterable[Book] | None = None) -> l
     if match is None:
         return None
     what = match.group("what").strip().strip("\"'“”,. ")
-    if not what or what.lower() in _PRONOUNS:
+    if not what or what.lower() in _PRONOUNS or what.lower() in _GENERIC:
         return None
     catalog = list(data.BOOKS if books is None else books)
+    requests = _parse_what(what, catalog)
+    # "Can the assistant add a book to my cart?" names no book: it is a question, not a request.
+    if _QUESTION.match(message.strip()) and not any(r.books for r in requests):
+        return None
+    return requests
+
+
+def _parse_what(what: str, catalog: list[Book]) -> list[AddRequest]:
 
     whole = find_books(what, catalog)
     if len(whole) == 1:
@@ -222,80 +283,38 @@ def _split_titles(what: str, catalog: list[Book]) -> list[tuple[str, list[Book]]
 
 
 # --------------------------------------------------------------------------
-# Doing it
+# What to show for an explicit request (the app never adds anything itself)
 # --------------------------------------------------------------------------
-def _in_cart(session, book: Book) -> bool:
-    return any(item.id == book.id for item in session.cart)
-
-
-def apply_books(session, books: Iterable[Book]) -> tuple[list[str], int]:
-    """Add each book that isn't already in the cart. Returns (message lines, number added)."""
-    lines: list[str] = []
-    added = 0
-    for book in books:
-        if _in_cart(session, book):
-            lines.append(f"**{book.title}** is already in your cart.")
-        else:
-            session.add_to_cart(book)
-            added += 1
-            lines.append(f"✓ Added **{book.title}** ({book.price_text}) to your cart.")
-    return lines, added
-
-
-def cart_summary(session) -> str:
-    count = len(session.cart)
-    noun = "book" if count == 1 else "books"
-    return f"Your cart has {count} {noun}, total ${session.cart_total:.2f}. Open the Cart tab to check out."
+SU_REFUSAL = "Super-users don't shop, so there is no cart to add books to. Sign in with a customer account to buy."
+FOUND_LINE = "Here it is. Tap **Add to cart** to add it."
+FOUND_MANY_LINE = "Here they are. Tap **Add to cart** on each one you want."
 
 
 def _not_found_line(request: AddRequest) -> str:
     if not request.books:
-        return f"I couldn't find a book called “{request.text}” in the store, so I didn't add anything for it."
+        return f"I couldn't find a book called “{request.text}” in the store."
     options = "; ".join(f"*{b.title}* by {b.author}" for b in request.books)
-    return f"“{request.text}” could mean more than one book: {options}. Tell me which one and I'll add it."
-
-
-SU_REFUSAL = "Super-users don't shop, so there is no cart to add books to. Sign in with a customer account to buy."
+    return f"“{request.text}” could mean more than one book: {options}. Tap **Add to cart** on the one you want."
 
 
 def _cannot_shop(session) -> bool:
     return not getattr(session, "can_shop", True)
 
 
-def run_requests(session, requests: list[AddRequest]) -> tuple[str, int]:
-    """Carry out explicit requests. Returns (reply text for the chat, number of books added)."""
+def offer_requests(session, requests: list[AddRequest]) -> tuple[str, list[Book]]:
+    """Reply text and the books to show buttons for. The cart is never touched."""
     if _cannot_shop(session):
-        return SU_REFUSAL, 0
+        return SU_REFUSAL, []
+    exact: list[Book] = []
+    options: list[Book] = []
     lines: list[str] = []
-    to_add: list[Book] = []
     for request in requests:
         if len(request.books) == 1:
-            if request.books[0].id not in {b.id for b in to_add}:
-                to_add.append(request.books[0])
+            if request.books[0].id not in {b.id for b in exact}:
+                exact.append(request.books[0])
         else:
             lines.append(_not_found_line(request))
-    added_lines, added = apply_books(session, to_add)
-    lines = added_lines + lines
-    if session.cart and (added or added_lines):
-        lines.append(cart_summary(session))
-    return "\n\n".join(lines), added
-
-
-def run_model_markers(session, args: list[str]) -> tuple[list[str], int]:
-    """Carry out ``[[add_to_cart: …]]`` lines from the model. Returns (message lines, number added)."""
-    if _cannot_shop(session):
-        return [SU_REFUSAL], 0
-    lines: list[str] = []
-    to_add: list[Book] = []
-    for arg in args:
-        found = resolve_marker_arg(arg)
-        if len(found) == 1:
-            if found[0].id not in {b.id for b in to_add}:
-                to_add.append(found[0])
-        else:
-            lines.append(_not_found_line(AddRequest(arg, found)))
-    added_lines, added = apply_books(session, to_add)
-    out = added_lines + lines
-    if added_lines:
-        out.append(cart_summary(session))
-    return out, added
+            options += [b for b in request.books if b.id not in {o.id for o in options}]
+    if exact:
+        lines.insert(0, FOUND_LINE if len(exact) == 1 and not options else FOUND_MANY_LINE)
+    return "\n\n".join(lines), (exact + options)[:MAX_BUTTONS]

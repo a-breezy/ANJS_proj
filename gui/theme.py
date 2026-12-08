@@ -258,6 +258,9 @@ QPushButton[variant="chip"] { background: $chip; color: $text; border-radius: 19
 QPushButton[variant="chip"]:checked { background: $chip_active; color: $on_chip_active; font-weight: 800; }
 QPushButton[variant="segment"] { background: transparent; color: $muted; border-radius: 22px; }
 QPushButton[variant="segment"]:checked { background: $seg_active; color: $on_seg_active; }
+QPushButton[variant="cart"] { background: transparent; color: $outline; border: 1.5px solid $outline; border-radius: 17px; font-size: 13px; font-weight: 700; padding: 0 14px; }
+QPushButton[variant="cart"]:hover { background: $chip; }
+QPushButton[variant="cart"]:disabled { background: $chip; color: $muted; border: 1.5px solid $field_border; }
 QPushButton[variant="small"] { background: transparent; color: $text; border: 1.5px solid $field_border; border-radius: 17px; font-size: 13px; padding: 0 14px; }
 
 QLineEdit { background: $field; color: $text; border: 1.5px solid $field_border; border-radius: 22px;

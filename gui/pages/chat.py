@@ -3,15 +3,17 @@
 Replies stream in from Ollama (see :mod:`gui.llm`) on a background thread so
 the window stays responsive. The model is told about the catalog and, when
 someone is signed in, the books they have already bought. It can also add
-books to the cart, but only through :mod:`gui.chat_actions`, which the app
-carries out and reports (the model never changes the cart by itself).
+books, but it never changes the cart: under a reply that suggests catalogue books the
+chat shows "Add to cart" buttons (see :mod:`gui.chat_actions`) and only a click adds one.
 """
 from __future__ import annotations
 
 import threading
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+
+from ..data import Book
 
 from .. import catalog_admin, chat_actions, data, llm, rag
 from ..session import Session
@@ -52,14 +54,22 @@ def _stream(bridge: _Bridge, request_id: int, messages: list[dict], prefs: dict 
         _emit(bridge.done, request_id)
 
 
+def _short(title: str, limit: int = 34) -> str:
+    return title if len(title) <= limit else title[: limit - 1].rstrip() + "…"
+
+
 class Bubble(QWidget):
     """One chat message, right-aligned for the user and left-aligned for the bot.
 
     A bot reply can carry a small ``caption`` above its text (how it was answered, see
     :mod:`gui.rag`). The caption is part of the bubble, never part of the message text."""
 
+    view_book = Signal(object)
+
     def __init__(self, text: str, role: str, caption: str = "") -> None:
         super().__init__()
+        self._session: Session | None = None
+        self._buttons: list[tuple[Book, QPushButton]] = []
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(4)
@@ -78,6 +88,10 @@ class Bubble(QWidget):
         self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.label.setTextFormat(Qt.TextFormat.MarkdownText if role == "bot" else Qt.TextFormat.PlainText)
         self.set_text(text)
+        self._offers = QVBoxLayout()
+        self._offers.setContentsMargins(0, 0, 0, 0)
+        self._offers.setSpacing(6)
+        outer.addLayout(self._offers)
         if role == "user":
             row.addStretch(1)
             row.addWidget(self.label, 3)
@@ -87,6 +101,45 @@ class Bubble(QWidget):
 
     def set_text(self, text: str) -> None:
         self.label.setText(text)
+
+    def set_books(self, session: Session, books: list[Book]) -> None:
+        """Offer an "Add to cart" button per book. Only a click changes the cart."""
+        self._session = session
+        self._buttons = []
+        for book in books:
+            line = QHBoxLayout()
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(8)
+            add = make_button("", "cart", height=34)
+            add.setToolTip(f"{book.title} by {book.author}")
+            add.clicked.connect(lambda _=False, b=book: self._add(b))
+            line.addWidget(add)
+            view = make_button("View book", "link", height=34)
+            view.clicked.connect(lambda _=False, b=book: self.view_book.emit(b))
+            line.addWidget(view)
+            line.addStretch(1)
+            self._offers.addLayout(line)
+            self._buttons.append((book, add))
+        session.cart_changed.connect(self._refresh_buttons)
+        self._refresh_buttons()
+
+    def _add(self, book: Book) -> None:
+        if self._session is None or any(b.id == book.id for b in self._session.cart):
+            return
+        try:
+            self._session.add_to_cart(book)
+        except PermissionError:
+            pass
+        self._refresh_buttons()
+
+    def _refresh_buttons(self) -> None:
+        if self._session is None:
+            return
+        in_cart = {b.id for b in self._session.cart}
+        for book, button in self._buttons:
+            done = book.id in in_cart
+            button.setText(f"In cart ✓ · {_short(book.title)}" if done else f"Add to cart · {_short(book.title)} · {book.price_text}")
+            button.setEnabled(not done)
 
     def set_caption(self, caption: str) -> None:
         self.caption.setText(caption)
@@ -100,6 +153,7 @@ def _strip_all(text: str, streaming: bool = False) -> str:
 
 class ChatPage(Page):
     book_draft_ready = Signal(dict)  # SU only: the assistant has every detail for Add book
+    book_requested = Signal(object)  # "View book" under a suggestion
 
     def __init__(self, session: Session) -> None:
         super().__init__()
@@ -195,11 +249,11 @@ class ChatPage(Page):
         self._history.append({"role": "user", "content": text})
         self.messages.addWidget(Bubble(text, "user"))
 
-        # "add <title> to my cart" is done by the app itself, without asking the model.
+        # "add <title> to my cart": show the book with an Add to cart button; the click is the user's.
         requests = chat_actions.explicit_add_request(text, data.BOOKS)
         if requests is not None:
-            reply, _added = chat_actions.run_requests(self.session, requests)
-            self._reply_locally(reply)
+            reply, books = chat_actions.offer_requests(self.session, requests)
+            self._reply_locally(reply, books)
             return
 
         self._pending = Bubble("Thinking…", "bot")
@@ -223,7 +277,7 @@ class ChatPage(Page):
             self._on_done(self._request_id)
             return
 
-        # Local documents first (see gui.rag). Requests to do something (add to cart, add a
+        # Local documents first (see gui.rag). Requests to do something (add a
         # book) skip this and go to the model, which has the role's action rules.
         self._hits = self._document_hits(text)
         self._pending.set_caption(rag.label(self._hits))
@@ -279,11 +333,18 @@ class ChatPage(Page):
             raw = {}
         return llm.normalize_prefs(raw)
 
-    def _reply_locally(self, text: str) -> None:
+    def _reply_locally(self, text: str, books: list[Book] | None = None) -> None:
         """Show an answer the app wrote itself (no model call) and keep it in the conversation."""
-        self.messages.addWidget(Bubble(text, "bot"))
+        bubble = Bubble(text, "bot")
+        self._offer(bubble, books or [])
+        self.messages.addWidget(bubble)
         self._history.append({"role": "assistant", "content": text})
         self._scroll_to_end()
+
+    def _offer(self, bubble: Bubble, books: list[Book]) -> None:
+        if books and self.session.can_shop:
+            bubble.view_book.connect(self.book_requested)
+            bubble.set_books(self.session, books)
 
     def _send_input(self) -> None:
         text = self.input.text()
@@ -338,35 +399,36 @@ class ChatPage(Page):
     def _on_done(self, request_id: int) -> None:
         if request_id != self._request_id or self._pending is None:
             return
-        text = self._finish_reply(self._reply, act=not self._hits)
+        text, books = self._finish_reply(self._reply, act=not self._hits, with_books=True)
         self._history.append({"role": "assistant", "content": text})
         if not text:
             self._pending.set_text("(The model didn't reply. Try asking another way.)")
         else:
             self._pending.set_text(text)
+        self._offer(self._pending, books)  # after the stream has finished
         self._pending = None
         self._set_busy(False)
         self._scroll_to_end()
 
-    def _finish_reply(self, raw: str, act: bool = True) -> str:
-        """Carry out any cart request in the model's reply and return the text to show.
+    def _finish_reply(self, raw: str, act: bool = True, with_books: bool = False):
+        """The text to show for the model's reply (and, with ``with_books``, the books to offer).
 
-        The customer only sees what actually happened: confirmations come from the app,
-        and a claim that the cart changed, with no request behind it, gets a warning.
+        The cart is never changed here. Markers are stripped, a claim that the cart was
+        changed is removed, and catalogue books the reply suggests get an Add to cart button.
         """
         shown = _strip_all(raw)
-        if not act:  # an answer from the documents never changes the cart or opens a form
-            return shown
-        book_line = self._book_draft_line(raw)
-        if book_line:
-            shown = "\n\n".join(part for part in [shown, book_line] if part)
-        args = chat_actions.extract_add_requests(raw)
-        if args:
-            lines, _added = chat_actions.run_model_markers(self.session, args)
-            return "\n\n".join(part for part in [shown, *lines] if part)
-        if chat_actions.claims_cart_change(shown):
-            return f"{shown}\n\n{chat_actions.NOT_ADDED_WARNING}"
-        return shown
+        books: list[Book] = []
+        if act:  # an answer from the documents never opens a form or offers books
+            book_line = self._book_draft_line(raw)
+            if book_line:
+                shown = "\n\n".join(part for part in [shown, book_line] if part)
+            if self.session.can_shop:
+                books = chat_actions.suggested_books(raw, data.BOOKS)
+            shown, claimed = chat_actions.remove_cart_claims(shown)
+            if claimed and self.session.can_shop:
+                note = chat_actions.TAP_HINT if books else chat_actions.NOT_ADDED_NOTE
+                shown = "\n\n".join(part for part in [shown, note] if part)
+        return (shown, books) if with_books else shown
 
     def _book_draft_line(self, raw: str) -> str:
         """Check the assistant's add-book draft (SU only) and say what happens next.

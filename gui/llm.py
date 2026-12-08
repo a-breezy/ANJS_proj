@@ -25,15 +25,18 @@ MAX_PROMPT_BOOKS = 40  # catalog lines per prompt, so it doesn't grow with the c
 MAX_HISTORY_MESSAGES = 12  # chat messages sent along with the system prompt
 
 
-# What the model may do to the cart. The app, not the model, carries it out (see gui.chat_actions).
+# How the model points at books. It never changes the cart: the app shows an "Add to cart"
+# button under the reply and only the customer's click adds the book (see gui.chat_actions).
 CART_ACTION_RULES = [
     "",
     "Cart actions:",
-    "You can add books to the customer's cart. To add a book, finish your reply with one line like",
-    "[[add_to_cart: 84]] using the id shown in brackets after the book in the catalog (one line per book).",
-    "Use that line only when the customer clearly asks you to add a specific book.",
-    "The app adds the book and tells the customer, so do not say in your own words that it was added.",
-    "Never say or imply that a book is in the cart unless you wrote that line.",
+    "Answer the customer's question first. Never add anything to the cart yourself and never say",
+    "or imply that you added, will add or have added a book to the cart.",
+    "When your reply recommends or names a book from the catalog, finish it with one line like",
+    "[[suggest: 84]] per book (at most 3), using the id shown in brackets after the book in the catalog.",
+    "The app turns that line into an Add to cart button under your reply, so you can tell the",
+    "customer they can tap the button to add it. Never put a marker for a book that is not in the catalog.",
+    "If asked to add a book, name it and say they can tap Add to cart.",
     "You cannot check out, pay, remove books, empty the cart or change orders. If asked, tell the",
     "customer to use the Cart tab.",
 ]

@@ -362,44 +362,51 @@ class GuiSmokeTests(unittest.TestCase):
             llm.stream_chat = original
         return chat, called["n"] > 0
 
-    def test_chat_adds_named_book_to_cart_without_the_model(self) -> None:
+    def _buttons(self, chat):
+        bubble = chat.messages.itemAt(chat.messages.count() - 1).widget()
+        return [b for b in bubble.findChildren(QPushButton) if b.text().startswith(("Add to cart", "In cart"))]
+
+    def test_chat_offers_named_book_without_the_model_or_the_cart(self) -> None:
         chat, model_called = self._chat_with_model(["unused"], "Please add The Quiet Orchard to my cart")
         self.assertFalse(model_called)
+        self.assertEqual(self.win.session.cart, [])
+        self.assertIn("Add to cart", chat._history[-1]["content"])
+        buttons = self._buttons(chat)
+        self.assertEqual(len(buttons), 1)
+        buttons[0].click()
         self.assertEqual([b.title for b in self.win.session.cart], ["The Quiet Orchard"])
-        self.assertIn("Added **The Quiet Orchard**", chat._history[-1]["content"])
+        self.assertEqual((buttons[0].text().startswith("In cart ✓"), buttons[0].isEnabled()), (True, False))
         self.assertFalse(chat.busy)
-
-    def test_chat_does_not_add_the_same_book_twice(self) -> None:
-        chat, _ = self._chat_with_model(["unused"], "add The Quiet Orchard to my cart")
-        chat.send("add The Quiet Orchard to my cart")
-        self.assertEqual(len(self.win.session.cart), 1)
-        self.assertIn("already in your cart", chat._history[-1]["content"])
 
     def test_chat_reports_unknown_title_and_adds_nothing(self) -> None:
         chat, _ = self._chat_with_model(["unused"], "add Quantum Gardening to my cart")
         self.assertEqual(self.win.session.cart, [])
         self.assertIn("couldn't find", chat._history[-1]["content"])
+        self.assertEqual(self._buttons(chat), [])
 
-    def test_chat_runs_model_cart_marker_and_hides_it(self) -> None:
+    def test_chat_model_marker_is_hidden_and_only_offers_a_button(self) -> None:
         chat, model_called = self._chat_with_model(
-            ["Great choice! ", "[[add_to_c", "art: 2]]"], "Recommend something about systems"
+            ["Great choice! ", "[[sugg", "est: 2]]"], "Recommend something about systems"
         )
         self.assertTrue(model_called)
-        self.assertEqual([b.id for b in self.win.session.cart], [2])
+        self.assertEqual(self.win.session.cart, [])
         reply = chat._history[-1]["content"]
         self.assertNotIn("[[", reply)
         self.assertIn("Great choice!", reply)
-        self.assertIn("Added **Small Systems**", reply)
+        self.assertEqual(len(self._buttons(chat)), 1)
+        self.assertIn("Small Systems", self._buttons(chat)[0].text())
 
-    def test_chat_warns_when_model_claims_an_add_it_did_not_make(self) -> None:
+    def test_chat_removes_a_cart_claim_the_model_made(self) -> None:
         chat, _ = self._chat_with_model(["Sure, I've added it to your cart!"], "I'd love the orchard one, can you grab it?")
         self.assertEqual(self.win.session.cart, [])
-        self.assertIn("Nothing was added to your cart", chat._history[-1]["content"])
+        self.assertNotIn("added it", chat._history[-1]["content"])
+        self.assertIn("Nothing is added to your cart", chat._history[-1]["content"])
 
     def test_chat_ignores_marker_for_unknown_id(self) -> None:
-        chat, _ = self._chat_with_model(["Done [[add_to_cart: 999999]]"], "Suggest a book")
+        chat, _ = self._chat_with_model(["Done [[suggest: 999999]]"], "Suggest a book")
         self.assertEqual(self.win.session.cart, [])
         self.assertNotIn("[[", chat._history[-1]["content"])
+        self.assertEqual(self._buttons(chat), [])
 
     # --- theme ------------------------------------------------------------
     def test_theme_switch_after_grids_rebuilt(self) -> None:
