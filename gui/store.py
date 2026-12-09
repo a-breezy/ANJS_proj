@@ -156,6 +156,70 @@ class Store:
             raise ValueError(f"Invalid role: {role!r}")
         self.update_user(email, lambda record: record.__setitem__("role", role))
 
+    def deposit_funds(self, email: str, amount: float | str) -> float:
+        """Allow an active RC/VC customer with a saved card to add funds."""
+        if isinstance(amount, bool):
+            raise ValueError("Enter a valid deposit amount in dollars and cents.")
+        try:
+            deposit = Decimal(str(amount))
+            cents = Decimal("0.01")
+            if (not deposit.is_finite() or deposit <= 0
+                    or deposit != deposit.quantize(cents)):
+                raise ValueError("Enter a positive deposit with at most two decimal places.")
+        except (InvalidOperation, OverflowError, TypeError) as exc:
+            raise ValueError("Enter a valid deposit amount in dollars and cents.") from exc
+
+        def apply(record: dict) -> float:
+            if record.get("role", "RC") not in ("RC", "VC"):
+                raise PermissionError("Only customer accounts (RC/VC) hold a store balance.")
+            if record.get("suspended", False) or float(record.get("balance", 0.0)) < 0:
+                raise ValueError("Account is suspended. Ask a Super-User (SU) to reactivate it.")
+            if not record.get("payment_card"):
+                raise ValueError("Save a valid credit card in your profile before depositing funds.")
+            try:
+                balance = Decimal(str(record.get("balance", 0.0)))
+                new_balance = (balance + deposit).quantize(cents)
+                if not new_balance.is_finite():
+                    raise InvalidOperation
+            except (InvalidOperation, OverflowError, TypeError) as exc:
+                raise ValueError("Invalid stored account balance.") from exc
+            record["balance"] = float(new_balance)
+            return float(new_balance)
+
+        return self.update_user(email, apply)
+
+    def deposit_funds(self, email: str, amount: float | str) -> float:
+        """Allow an active RC/VC customer with a saved card to add funds."""
+        if isinstance(amount, bool):
+            raise ValueError("Enter a valid deposit amount in dollars and cents.")
+        try:
+            deposit = Decimal(str(amount))
+            cents = Decimal("0.01")
+            if (not deposit.is_finite() or deposit <= 0
+                    or deposit != deposit.quantize(cents)):
+                raise ValueError("Enter a positive deposit with at most two decimal places.")
+        except (InvalidOperation, OverflowError, TypeError) as exc:
+            raise ValueError("Enter a valid deposit amount in dollars and cents.") from exc
+
+        def apply(record: dict) -> float:
+            if record.get("role", "RC") not in ("RC", "VC"):
+                raise PermissionError("Only customer accounts (RC/VC) hold a store balance.")
+            if record.get("suspended", False) or float(record.get("balance", 0.0)) < 0:
+                raise ValueError("Account is suspended. Ask a Super-User (SU) to reactivate it.")
+            if not record.get("payment_card"):
+                raise ValueError("Save a valid credit card before depositing funds.")
+            try:
+                balance = Decimal(str(record.get("balance", 0.0)))
+                new_balance = (balance + deposit).quantize(cents)
+                if not new_balance.is_finite():
+                    raise InvalidOperation
+            except (InvalidOperation, OverflowError, TypeError) as exc:
+                raise ValueError("Invalid stored account balance.") from exc
+            record["balance"] = float(new_balance)
+            return float(new_balance)
+
+        return self.update_user(email, apply)
+    
     def reactivate_with_deposit(
         self, admin_email: str, email: str, amount: float | str
     ) -> float:
