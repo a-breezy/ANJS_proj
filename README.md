@@ -4,16 +4,28 @@ CCNY Fall 2026 (CSC 322, Software Engineering) team project (repo `ANJS_proj`): 
 
 ## Contents
 
-- [What it does](#what-it-does)
-- [Technologies](#technologies)
-- [How to use this app](#how-to-use-this-app)
-- [Roles](#roles)
-- [Ask: answers from local documents (RAG)](#ask-answers-from-local-documents-rag)
-- [Review and moderation rules](#review-and-moderation-rules)
-- [How user data is stored](#how-user-data-is-stored)
-- [Book catalogue](#book-catalogue)
-- [Running tests](#running-tests)
-- [Team Requirements](#team-requirements)
+- [Sonder](#sonder)
+  - [Contents](#contents)
+  - [What it does](#what-it-does)
+  - [Technologies](#technologies)
+  - [How to use this app](#how-to-use-this-app)
+    - [1. Prerequisites](#1-prerequisites)
+    - [2. Clone and install](#2-clone-and-install)
+    - [3. Optional settings (`.env`)](#3-optional-settings-env)
+      - [Voice input (optional)](#voice-input-optional)
+    - [4. Start the app](#4-start-the-app)
+    - [5. Tour](#5-tour)
+  - [Roles](#roles)
+    - [Making a super-user](#making-a-super-user)
+    - [What the SU sees](#what-the-su-sees)
+    - [Financials (SU)](#financials-su)
+    - [Demo data](#demo-data)
+    - [Adding books (SU)](#adding-books-su)
+  - [Ask: answers from local documents (RAG)](#ask-answers-from-local-documents-rag)
+  - [Review and moderation rules](#review-and-moderation-rules)
+  - [How user data is stored](#how-user-data-is-stored)
+  - [Book catalogue](#book-catalogue)
+  - [Running tests](#running-tests)
 
 ## What it does
 
@@ -294,9 +306,3 @@ On Windows PowerShell:
 ```powershell
 $env:QT_QPA_PLATFORM="offscreen"; $env:ANJS_CATALOG="sample"; python -m unittest discover -s tests -v
 ```
-
-## Team Requirements
-
-- Everyone should be proficient with Git and GitHub. If you are not, ask the rest of the team and we can help get you up to speed.
-- Each feature goes on its own branch, is merged into `dev`, reviewed by another team member, and then merged into `main`.
-- We meet at least bi-weekly to discuss what we plan to implement and weigh the pros and cons of each decision.
