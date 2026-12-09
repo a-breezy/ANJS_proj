@@ -62,6 +62,10 @@ class MainWindow(QMainWindow):
         self.mint_action.setChecked(theme.key == "mint")
         self.mint_action.blockSignals(False)
 
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        self.shell.chat.stop_voice()  # release the microphone
+        super().closeEvent(event)
+
     # --- navigation -----------------------------------------------------
     def show_home(self) -> None:
         self.stack.setCurrentWidget(self.shell)

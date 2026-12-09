@@ -114,6 +114,21 @@ def _info(p: QPainter) -> None:
     p.drawPoint(QPointF(12, 7.8))
 
 
+def _mic(p: QPainter) -> None:
+    # A microphone capsule on a stand
+    p.drawRoundedRect(QRectF(9, 3, 6, 11.5), 3, 3)
+    arc = QPainterPath(QPointF(5.5, 11))
+    arc.cubicTo(5.5, 18, 18.5, 18, 18.5, 11)
+    p.drawPath(arc)
+    p.drawLine(QPointF(12, 17), QPointF(12, 21))
+    p.drawLine(QPointF(8.5, 21), QPointF(15.5, 21))
+
+
+def _stop(p: QPainter) -> None:
+    p.setBrush(p.pen().color())
+    p.drawRoundedRect(QRectF(5, 5, 14, 14), 2.5, 2.5)
+
+
 _ICONS = {
     "home": _home,
     "search": _search,
@@ -128,6 +143,8 @@ _ICONS = {
     "chart": _chart,
     "check": _check,
     "info": _info,
+    "mic": _mic,
+    "stop": _stop,
 }
 
 

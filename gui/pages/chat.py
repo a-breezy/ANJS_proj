@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from ..data import Book
 
-from .. import catalog_admin, chat_actions, data, llm, rag
+from .. import catalog_admin, chat_actions, data, llm, rag, speech
 from ..session import Session
 from ..widgets import Page, make_button, make_label, scroll_column
 
@@ -35,6 +35,14 @@ class _Bridge(QObject):
     done = Signal(int)
 
 
+class _VoiceBridge(QObject):
+    """Carries speech results from the worker thread back to the GUI thread."""
+
+    status = Signal(int, str)
+    text = Signal(int, str)
+    failed = Signal(int, str)
+
+
 def _emit(signal, *args) -> None:
     try:
         signal.emit(*args)
@@ -52,6 +60,28 @@ def _stream(bridge: _Bridge, request_id: int, messages: list[dict], prefs: dict 
         _emit(bridge.failed, request_id, f"Something went wrong talking to the model: {exc}")
     else:
         _emit(bridge.done, request_id)
+
+
+def _transcribe(bridge: _VoiceBridge, voice_id: int, audio) -> None:
+    """Worker thread: load the model (telling the user on first use), then transcribe."""
+    try:
+        if not speech.model_loaded():
+            if speech.model_downloaded():
+                _emit(bridge.status, voice_id, "Loading the speech model…")
+            else:
+                _emit(
+                    bridge.status,
+                    voice_id,
+                    f"Downloading the speech model ({speech.model_size_text()}). This happens once and needs "
+                    "an internet connection…",
+                )
+            speech.load_model()
+        _emit(bridge.status, voice_id, "Transcribing…")
+        _emit(bridge.text, voice_id, speech.transcribe(audio))
+    except speech.SpeechError as exc:
+        _emit(bridge.failed, voice_id, str(exc))
+    except Exception as exc:  # noqa: BLE001
+        _emit(bridge.failed, voice_id, f"Voice input failed: {exc}")
 
 
 def _short(title: str, limit: int = 34) -> str:
@@ -168,6 +198,16 @@ class ChatPage(Page):
         self._bridge.chunk.connect(self._on_chunk)
         self._bridge.failed.connect(self._on_failed)
         self._bridge.done.connect(self._on_done)
+        self._voice_state = "idle"  # idle -> recording -> transcribing -> idle
+        self._voice_id = 0
+        self._recorder: speech.Recorder | None = None
+        self._voice_bridge = _VoiceBridge(self)
+        self._voice_bridge.status.connect(self._on_voice_status)
+        self._voice_bridge.text.connect(self._on_voice_text)
+        self._voice_bridge.failed.connect(self._on_voice_failed)
+        self._voice_timer = QTimer(self)  # stops the recording at the length cap
+        self._voice_timer.setInterval(250)
+        self._voice_timer.timeout.connect(self._check_voice_limit)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -203,14 +243,26 @@ class ChatPage(Page):
 
         # Input row, pinned below the conversation
         composer = QWidget()
-        row = QHBoxLayout(composer)
-        row.setContentsMargins(16, 8, 16, 12)
+        composer_col = QVBoxLayout(composer)
+        composer_col.setContentsMargins(16, 8, 16, 12)
+        composer_col.setSpacing(6)
+        self.voice_status = make_label("", "voice_status", wrap=True)
+        self.voice_status.hide()
+        composer_col.addWidget(self.voice_status)
+        row = QHBoxLayout()
         row.setSpacing(8)
+        composer_col.addLayout(row)
         self.input = QLineEdit()
         self.input.setPlaceholderText("Ask for a recommendation…")
         self.input.setFixedHeight(48)
         self.input.returnPressed.connect(self._send_input)
         row.addWidget(self.input, 1)
+        self.mic_btn = make_button("", "mic", height=48, icon="mic", token="outline")
+        self.mic_btn.setFixedWidth(48)
+        self.mic_btn.setIconSize(QSize(26, 26))
+        self.mic_btn.clicked.connect(self._toggle_voice)
+        row.addWidget(self.mic_btn)
+        self._set_voice_state("idle")
         self.send_btn = make_button("Send", "primary", height=48)
         self.send_btn.clicked.connect(self._send_input)
         row.addWidget(self.send_btn)
@@ -226,6 +278,7 @@ class ChatPage(Page):
     def reset(self) -> None:
         """Start a new conversation (any reply still streaming is ignored)."""
         self._request_id += 1
+        self.stop_voice()
         self._pending = None
         self._hits = []
         self._book_flow = False
@@ -308,6 +361,118 @@ class ChatPage(Page):
                 *self._history[-llm.MAX_HISTORY_MESSAGES:],
             ]
         threading.Thread(target=_stream, args=(self._bridge, self._request_id, messages, prefs), daemon=True).start()
+
+    # --- voice input --------------------------------------------------------
+    def stop_voice(self) -> None:
+        """Stop any recording (the microphone is released) and ignore a transcript still coming."""
+        self._voice_id += 1
+        self._voice_timer.stop()
+        recorder, self._recorder = self._recorder, None
+        if recorder is not None:
+            try:
+                recorder.cancel()
+            except Exception:  # noqa: BLE001 - closing must never fail the caller
+                pass
+        self._set_voice_state("idle")
+        self._show_voice_message("")
+
+    def hideEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        if self._voice_state == "recording":  # left the Ask page: don't keep listening
+            self.stop_voice()
+        super().hideEvent(event)
+
+    def _toggle_voice(self) -> None:
+        if self._voice_state == "recording":
+            self._finish_recording()
+        elif self._voice_state == "idle":
+            self._start_recording()
+
+    def _start_recording(self) -> None:
+        if self._recorder is not None:  # never two recordings at once
+            return
+        recorder = speech.Recorder()
+        try:
+            speech.check_packages()
+            recorder.start()
+        except speech.SpeechError as exc:
+            self._show_voice_message(str(exc), error=True)
+            return
+        except Exception as exc:  # noqa: BLE001
+            self._show_voice_message(f"The microphone could not be started: {exc}", error=True)
+            return
+        self._recorder = recorder
+        self._voice_id += 1
+        self._set_voice_state("recording")
+        self._voice_timer.start()
+
+    def _check_voice_limit(self) -> None:
+        if self._recorder is not None and self._recorder.limit_reached:
+            self._finish_recording()
+
+    def _finish_recording(self) -> None:
+        recorder, self._recorder = self._recorder, None
+        self._voice_timer.stop()
+        if recorder is None:
+            return
+        try:
+            audio = recorder.stop()
+        except Exception as exc:  # noqa: BLE001
+            self._set_voice_state("idle")
+            self._show_voice_message(f"The recording could not be read: {exc}", error=True)
+            return
+        self._set_voice_state("transcribing")
+        threading.Thread(target=_transcribe, args=(self._voice_bridge, self._voice_id, audio), daemon=True).start()
+
+    def _on_voice_status(self, voice_id: int, message: str) -> None:
+        if voice_id == self._voice_id and self._voice_state == "transcribing":
+            self._show_voice_message(message)
+
+    def _on_voice_text(self, voice_id: int, text: str) -> None:
+        if voice_id != self._voice_id or self._voice_state != "transcribing":
+            return
+        existing = self.input.text()
+        self.input.setText(f"{existing.rstrip()} {text}" if existing.strip() else text)  # never sent automatically
+        self.input.setFocus()
+        self.input.setCursorPosition(len(self.input.text()))
+        self._set_voice_state("idle")
+        self._show_voice_message("")
+
+    def _on_voice_failed(self, voice_id: int, message: str) -> None:
+        if voice_id != self._voice_id or self._voice_state != "transcribing":
+            return
+        self._set_voice_state("idle")
+        self._show_voice_message(message, error=True)
+
+    def _set_voice_state(self, state: str) -> None:
+        self._voice_state = state
+        btn = self.mic_btn
+        btn.setProperty("state", state)
+        btn.setEnabled(state != "transcribing")
+        if state == "recording":
+            btn.set_icon_name("stop")
+            btn._token = "on_primary"
+            btn.setToolTip("Listening… click to stop")
+            self._show_voice_message("Listening… click the button to stop")
+        elif state == "transcribing":
+            btn.set_icon_name("mic")
+            btn._token = "muted"
+            btn.setToolTip("Transcribing…")
+            self._show_voice_message("Transcribing…")
+        else:
+            btn.set_icon_name("mic")
+            btn._token = "outline"
+            btn.setToolTip("Speak your question")
+        btn._refresh()
+        btn.style().unpolish(btn)
+        btn.style().polish(btn)
+
+    def _show_voice_message(self, message: str, error: bool = False) -> None:
+        label = self.voice_status
+        label.setText(message)
+        label.setProperty("error", "true" if error else "false")
+        label.style().unpolish(label)
+        label.style().polish(label)
+        label.setVisible(bool(message))
 
     # --- internals --------------------------------------------------------
     def _document_hits(self, text: str) -> list[rag.Chunk]:
