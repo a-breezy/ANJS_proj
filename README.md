@@ -4,16 +4,28 @@ CCNY Fall 2026 (CSC 322, Software Engineering) team project (repo `ANJS_proj`): 
 
 ## Contents
 
-- [What it does](#what-it-does)
-- [Technologies](#technologies)
-- [How to use this app](#how-to-use-this-app)
-- [Roles](#roles)
-- [Ask: answers from local documents (RAG)](#ask-answers-from-local-documents-rag)
-- [Review and moderation rules](#review-and-moderation-rules)
-- [How user data is stored](#how-user-data-is-stored)
-- [Book catalogue](#book-catalogue)
-- [Running tests](#running-tests)
-- [Team Requirements](#team-requirements)
+- [Sonder](#sonder)
+  - [Contents](#contents)
+  - [What it does](#what-it-does)
+  - [Technologies](#technologies)
+  - [How to use this app](#how-to-use-this-app)
+    - [1. Prerequisites](#1-prerequisites)
+    - [2. Clone and install](#2-clone-and-install)
+    - [3. Optional settings (`.env`)](#3-optional-settings-env)
+      - [Voice input (optional)](#voice-input-optional)
+    - [4. Start the app](#4-start-the-app)
+    - [5. Tour](#5-tour)
+  - [Roles](#roles)
+    - [Making a super-user](#making-a-super-user)
+    - [What the SU sees](#what-the-su-sees)
+    - [Financials (SU)](#financials-su)
+    - [Demo data](#demo-data)
+    - [Adding books (SU)](#adding-books-su)
+  - [Ask: answers from local documents (RAG)](#ask-answers-from-local-documents-rag)
+  - [Review and moderation rules](#review-and-moderation-rules)
+  - [How user data is stored](#how-user-data-is-stored)
+  - [Book catalogue](#book-catalogue)
+  - [Running tests](#running-tests)
 
 ## What it does
 
@@ -36,6 +48,7 @@ Not built yet: real payment processing (cards are validated but never charged), 
 - A **local JSON file** (`.data/store.json`) for accounts, orders and reviews. It stands in for a real backend; see [How user data is stored](#how-user-data-is-stored).
 - **Ollama** running a local LLM (default `llama3.2:3b`) for the Ask tab. No cloud API.
 - **OpenCV and YOLO** (via `ultralytics`) for Face ID login: YOLO detects the face, OpenCV's YuNet and SFace models produce a 128-number face template.
+- **faster-whisper** and **sounddevice** for voice input in the Ask tab (speech-to-text runs locally on the CPU).
 - **SQLite FTS5** (in memory) for catalogue search and for retrieving passages from `docs/` (RAG).
 - Catalogue data from Project Gutenberg and Open Library.
 
@@ -45,7 +58,7 @@ Not built yet: real payment processing (cards are validated but never charged), 
 
 - **Python 3.10 or newer** (the code uses modern type syntax such as `X | None`; development used 3.13). Check with `python3 --version`.
 - **Git**.
-- Optional: [Ollama](https://ollama.com) for the Ask tab, and a webcam plus three model files for Face ID.
+- Optional: [Ollama](https://ollama.com) for the Ask tab, a webcam plus three model files for Face ID, and a microphone for speaking to the Ask tab.
 
 ### 2. Clone and install
 
@@ -59,15 +72,17 @@ source .venv/bin/activate          # Windows PowerShell: .\.venv\Scripts\Activat
 pip install -r requirements.txt
 ```
 
-`requirements.txt` has three packages:
+`requirements.txt` has five packages:
 
 | Package | Needed for |
 | --- | --- |
 | `PySide6-Essentials` | The whole app (required) |
 | `opencv-python` | Face ID only |
 | `ultralytics` | Face ID only (YOLO face detector; it pulls in PyTorch, so it is a large download) |
+| `faster-whisper` | Voice input in the Ask tab only (local speech-to-text; it pulls in CTranslate2 and PyAV) |
+| `sounddevice` | Voice input only (records the microphone; bundles PortAudio on macOS and Windows) |
 
-They are installed together, and the GUI imports `cv2` and `ultralytics` only when you use Face ID, so password sign-in does not need a working camera setup. If you never use Face ID, you could install just `PySide6-Essentials` to save space.
+They are installed together, and the GUI imports `cv2` and `ultralytics` only when you use Face ID, so password sign-in does not need a working camera setup. In the same way `faster-whisper` and `sounddevice` are imported only when you click the mic button; without them (or without a microphone) the Ask tab works exactly as before by typing. If you never use Face ID, you could install just `PySide6-Essentials` to save space.
 
 ### 3. Optional settings (`.env`)
 
@@ -84,6 +99,7 @@ cp .env.example .env
 | `ANJS_LLM_HOST` | `http://localhost:11434` | Where the Ollama server is. |
 | `ANJS_LLM_MODEL` | `llama3.2:3b` | Which Ollama model the Ask tab uses. |
 | `ANJS_RAG_MIN_SCORE` | `3.0` | How well a passage in `docs/` must match a question before Ask answers from it (see [RAG](#ask-answers-from-local-documents-rag)). Higher is stricter. |
+| `ANJS_WHISPER_MODEL` | `small.en` | Speech model for the Ask mic button (`tiny.en`, `base.en`, `small.en`, or the multilingual `base`/`small`). Downloaded once on first use, about 465 MB for `small.en`. |
 | `ANJS_MODELS_DIR` | `.data/models` | Folder with the three Face ID model files (relative paths start at the project root). |
 | `ANJS_YOLO_MODEL` | `yolov8n-face.pt` | YOLO face detector file name. |
 | `ANJS_YUNET_MODEL` | `face_detection_yunet_2023mar.onnx` | YuNet landmark model file name. |
@@ -92,6 +108,25 @@ cp .env.example .env
 | `ANJS_FACE_MIN_SCORE` | `0.60` | Minimum cosine similarity for a face match. |
 | `ANJS_FACE_MIN_GAP` | `0.10` | Best match must beat the runner-up by this much, otherwise the scan is rejected. |
 | `ANJS_FACE_SCAN_SECONDS` | `25` | How long the scan dialog waits for a face. |
+
+#### Voice input (optional)
+
+The **Ask** tab has a microphone button next to *Send*. Click it, say your question, click it again (or wait: it stops itself after 60 seconds). The words appear in the text box for you to check and edit; nothing is sent until you press *Send*. Transcription runs on your computer with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (CPU, `int8`), nothing is uploaded, and the recording is kept only in memory and discarded after transcription.
+
+* **First use downloads a model.** The first click on the mic button downloads the speech model once (about 465 MB for the default `small.en`, from Hugging Face), so you need an internet connection that one time. Afterwards it works offline. Choose another model with `ANJS_WHISPER_MODEL`.
+* **macOS:** the first recording asks for microphone access. If you denied it, open *System Settings > Privacy & Security > Microphone* and allow the app you start Sonder from (Terminal, iTerm, VS Code), then restart it.
+* **Linux:** `sounddevice` needs PortAudio: `sudo apt install libportaudio2` (Debian/Ubuntu).
+* **Windows:** nothing extra to install; allow microphone access under *Settings > Privacy & security > Microphone* (including for desktop apps).
+* If the packages are missing the button is still shown; clicking it tells you what to install (`pip install faster-whisper sounddevice`).
+
+Model choice, measured on this project's phrases (six spoken questions with book titles and authors, generated with macOS `say`, Apple Silicon CPU, `int8`; text-to-speech is cleaner than a real voice so real-world accuracy will be lower):
+
+| Model | Download | Time per ~4 s question | Result |
+| --- | --- | --- | --- |
+| `tiny.en` | ~75 MB | 0.2 s | Perfect on this clean audio, but the smallest model, so least robust to real voices and unusual names |
+| `base.en` | ~145 MB | 0.4 s | "Dracula Vigram Stoker", "Frank Constine" |
+| `base` | ~145 MB | 0.5 s | "Frank Constain" |
+| `small` / `small.en` | ~465 MB | 1.3 s | All six correct (default: `small.en`) |
 
 ### 4. Start the app
 
@@ -271,9 +306,3 @@ On Windows PowerShell:
 ```powershell
 $env:QT_QPA_PLATFORM="offscreen"; $env:ANJS_CATALOG="sample"; python -m unittest discover -s tests -v
 ```
-
-## Team Requirements
-
-- Everyone should be proficient with Git and GitHub. If you are not, ask the rest of the team and we can help get you up to speed.
-- Each feature goes on its own branch, is merged into `dev`, reviewed by another team member, and then merged into `main`.
-- We meet at least bi-weekly to discuss what we plan to implement and weigh the pros and cons of each decision.

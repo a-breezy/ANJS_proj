@@ -298,12 +298,19 @@ class TestReviews(unittest.TestCase):
 
 
     def test_account_reactivation(self):
-        self.submit(comment="spam scam trash")
-        self.submit(comment="spam scam trash")
+        # New moderation rules: block >3 taboo words and suspend on warning 3.
+        for _ in range(3):
+            self.submit(comment="spam scam trash idiot")
+        self.assertTrue(self.store.get_user(self.email)["suspended"])
+        self.store.add_user({"name": "Admin", "email": "admin@example.com", "role": "SU"})
 
-        self.reviews.unsuspend_user(self.email)
-
+        with self.assertRaises(ValueError):
+            self.reviews.unsuspend_user(self.email)  # deposit required
+        new_balance = self.reviews.deposit_and_reactivate(
+            "admin@example.com", self.email, "10.00"
+        )
         user = self.store.get_user(self.email)
+        self.assertEqual(new_balance, 10.0)
         self.assertFalse(user["suspended"])
         self.assertEqual(user["warnings"], 0)
         self.assertEqual(self.reviews.suspended_users(), [])

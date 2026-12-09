@@ -213,13 +213,17 @@ class ReviewService:
             for u in self.store.list_users()
             if u.get("suspended", False)
         ]
-
+    
     def unsuspend_user(self, email: str) -> None:
-        def clear(user: dict) -> None:
-            user["suspended"] = False
-            user["warnings"] = 0
+        """Prevent reactivation without an SU deposit."""
+        raise ValueError(
+            "Reactivation requires an SU deposit leaving a positive balance."
+        )
 
-        try:
-            self.store.update_user(email, clear)
-        except ValueError:
-            pass  # unknown account: nothing to reactivate
+    def deposit_and_reactivate(
+        self, admin_email: str, email: str, amount: float | str
+    ) -> float:
+        """Use the store to validate and perform SU reactivation."""
+        return self.store.reactivate_with_deposit(
+            admin_email, email, amount
+        )

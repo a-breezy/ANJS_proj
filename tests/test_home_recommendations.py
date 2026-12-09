@@ -48,6 +48,7 @@ class HomeRecommendationTests(unittest.TestCase):
 
     def test_purchased_book_leaves_recommendations(self) -> None:
         user = auth.register(self.store, "Jane Doe", "jane@example.com", "correct horse")
+        self.store.update_user("jane@example.com", lambda r: r.__setitem__("balance", 10000.0))
         self.win.session.sign_in(user)
         before = self._reco_ids()
         self.assertEqual(len(before), 3)

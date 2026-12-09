@@ -11,6 +11,7 @@ import copy
 import math
 import json
 import os
+from decimal import Decimal, InvalidOperation
 from typing import Callable
 from datetime import date
 from pathlib import Path
@@ -40,6 +41,23 @@ class Store:
         self.path = Path(path) if path else default_path()
         self._data = self._load()
         self._stamp = self._file_stamp()
+        self._migrate_balances()
+
+    def _migrate_balances(self) -> None:
+        """Backfill only missing RC/VC balances using the new atomic update API."""
+        self._reload_if_changed()
+        if not any(
+            user.get("role", "RC") in ("RC", "VC") and "balance" not in user
+            for user in self._data["users"].values()
+        ):
+            return
+
+        def backfill(data: dict) -> None:
+            for user in data["users"].values():
+                if user.get("role", "RC") in ("RC", "VC"):
+                    user.setdefault("balance", 0.0)
+
+        self.update(backfill)
 
     def _file_stamp(self) -> tuple[int, int] | None:
         try:
@@ -127,6 +145,8 @@ class Store:
                 "email": email,
                 "role": role,
             }
+            if role in ("RC", "VC"):
+                data["users"][email]["balance"] = 0.0
 
         self.update(add)
 
@@ -135,6 +155,113 @@ class Store:
         if role not in VALID_ROLES:
             raise ValueError(f"Invalid role: {role!r}")
         self.update_user(email, lambda record: record.__setitem__("role", role))
+
+    def deposit_funds(self, email: str, amount: float | str) -> float:
+        """Allow an active RC/VC customer with a saved card to add funds."""
+        if isinstance(amount, bool):
+            raise ValueError("Enter a valid deposit amount in dollars and cents.")
+        try:
+            deposit = Decimal(str(amount))
+            cents = Decimal("0.01")
+            if (not deposit.is_finite() or deposit <= 0
+                    or deposit != deposit.quantize(cents)):
+                raise ValueError("Enter a positive deposit with at most two decimal places.")
+        except (InvalidOperation, OverflowError, TypeError) as exc:
+            raise ValueError("Enter a valid deposit amount in dollars and cents.") from exc
+
+        def apply(record: dict) -> float:
+            if record.get("role", "RC") not in ("RC", "VC"):
+                raise PermissionError("Only customer accounts (RC/VC) hold a store balance.")
+            if record.get("suspended", False) or float(record.get("balance", 0.0)) < 0:
+                raise ValueError("Account is suspended. Ask a Super-User (SU) to reactivate it.")
+            if not record.get("payment_card"):
+                raise ValueError("Save a valid credit card in your profile before depositing funds.")
+            try:
+                balance = Decimal(str(record.get("balance", 0.0)))
+                new_balance = (balance + deposit).quantize(cents)
+                if not new_balance.is_finite():
+                    raise InvalidOperation
+            except (InvalidOperation, OverflowError, TypeError) as exc:
+                raise ValueError("Invalid stored account balance.") from exc
+            record["balance"] = float(new_balance)
+            return float(new_balance)
+
+        return self.update_user(email, apply)
+
+    def deposit_funds(self, email: str, amount: float | str) -> float:
+        """Allow an active RC/VC customer with a saved card to add funds."""
+        if isinstance(amount, bool):
+            raise ValueError("Enter a valid deposit amount in dollars and cents.")
+        try:
+            deposit = Decimal(str(amount))
+            cents = Decimal("0.01")
+            if (not deposit.is_finite() or deposit <= 0
+                    or deposit != deposit.quantize(cents)):
+                raise ValueError("Enter a positive deposit with at most two decimal places.")
+        except (InvalidOperation, OverflowError, TypeError) as exc:
+            raise ValueError("Enter a valid deposit amount in dollars and cents.") from exc
+
+        def apply(record: dict) -> float:
+            if record.get("role", "RC") not in ("RC", "VC"):
+                raise PermissionError("Only customer accounts (RC/VC) hold a store balance.")
+            if record.get("suspended", False) or float(record.get("balance", 0.0)) < 0:
+                raise ValueError("Account is suspended. Ask a Super-User (SU) to reactivate it.")
+            if not record.get("payment_card"):
+                raise ValueError("Save a valid credit card before depositing funds.")
+            try:
+                balance = Decimal(str(record.get("balance", 0.0)))
+                new_balance = (balance + deposit).quantize(cents)
+                if not new_balance.is_finite():
+                    raise InvalidOperation
+            except (InvalidOperation, OverflowError, TypeError) as exc:
+                raise ValueError("Invalid stored account balance.") from exc
+            record["balance"] = float(new_balance)
+            return float(new_balance)
+
+        return self.update_user(email, apply)
+    
+    def reactivate_with_deposit(
+        self, admin_email: str, email: str, amount: float | str
+    ) -> float:
+        """Authorized SU deposit; atomically unsuspend only above $0."""
+        if isinstance(amount, bool):
+            raise ValueError("Enter a valid deposit amount in dollars and cents.")
+        try:
+            deposit = Decimal(str(amount))
+            cents = Decimal("0.01")
+            if (not deposit.is_finite() or deposit <= 0
+                    or deposit != deposit.quantize(cents)):
+                raise ValueError("Enter a positive deposit with at most two decimal places.")
+        except (InvalidOperation, OverflowError, TypeError) as exc:
+            raise ValueError("Enter a valid deposit amount in dollars and cents.") from exc
+
+        admin_key = admin_email.strip().lower()
+        customer_key = email.strip().lower()
+
+        def apply(data: dict) -> float:
+            admin = data["users"].get(admin_key)
+            if admin is None or admin.get("role") != "SU" or admin.get("suspended", False):
+                raise PermissionError("Only an active Super-User (SU) can reactivate accounts.")
+            customer = data["users"].get(customer_key)
+            if customer is None or customer.get("role", "RC") not in ("RC", "VC"):
+                raise ValueError("Customer account not found.")
+            if not customer.get("suspended", False):
+                raise ValueError("This account is not suspended.")
+            try:
+                balance = Decimal(str(customer.get("balance", 0.0)))
+                new_balance = (balance + deposit).quantize(cents)
+                if not new_balance.is_finite():
+                    raise InvalidOperation
+            except (InvalidOperation, OverflowError, TypeError) as exc:
+                raise ValueError("Invalid stored account balance.") from exc
+            if new_balance <= 0:
+                raise ValueError("Deposit rejected: the resulting balance must be above $0.00.")
+            customer["balance"] = float(new_balance)
+            customer["suspended"] = False
+            customer["warnings"] = 0
+            return float(new_balance)
+
+        return self.update(apply)
 
     # --- profile: addresses, saved card, AI preferences ----------------------
     # Validate with gui.billing before saving. payment_card is only ever the
@@ -351,9 +478,14 @@ class Store:
 
         def place(data: dict) -> dict:
             user = data["users"].get(key)
+            if user is not None and user.get("suspended", False):
+                raise ValueError("Account suspended. Contact a Super-User (SU) to reactivate.")
             role = user["role"] if user else "RC"
             billing = checkout.get("billing_address")
-            priced = quote(books, role, (billing or {}).get("zip", ""))
+            priced = quote(
+                books, role, (billing or {}).get("zip", ""),
+                checkout.get("shipping_method", "standard"),
+            )
             final_total = float(priced.taxable)  # merchandise total, before tax
 
             order = {
@@ -364,6 +496,7 @@ class Store:
                 "book_ids": list(book_ids),
                 "total": final_total,
                 "discount_amount": float(priced.discount),
+                "overdraft_fine": 0.0,
             }
             if checkout:
                 order.update({
@@ -372,10 +505,25 @@ class Store:
                     "tax_amount": float(priced.tax_amount),
                     "tax_note": priced.tax_note,
                     "grand_total": float(priced.grand_total),
+                    "shipping_method": priced.shipping_method,
+                    "shipping_fee": float(priced.shipping_fee),
                     "shipping_address": _pick(checkout.get("shipping_address"), ADDRESS_FIELDS),
                     "billing_address": _pick(billing, ADDRESS_FIELDS),
                     "payment_card": _pick(card, CARD_SUMMARY_KEYS),
                 })
+            # In the detailed checkout flow, sales tax is included in the
+            # charged amount. Without checkout details, use merchandise total.
+            if user is not None and role in ("RC", "VC"):
+                charged_total = float(priced.grand_total) if checkout else final_total
+                available = round(float(user.get("balance", 0.0)), 2)
+                if not math.isfinite(available):
+                    raise ValueError("Invalid stored account balance.")
+                fine = 1.0 if round(charged_total, 2) > available else 0.0
+                user["balance"] = round(available - charged_total - fine, 2)
+                order["overdraft_fine"] = fine
+                if user["balance"] < 0:
+                    user["suspended"] = True
+
             data["next_order"] += 1
             data["orders"].setdefault(key, []).append(order)
             if user is not None:
@@ -404,7 +552,10 @@ class Store:
         email = contact_email.strip().lower()
 
         def place(data: dict) -> dict:
-            priced = quote(books, "VS", (billing or {}).get("zip", ""))
+            priced = quote(
+                books, "VS", (billing or {}).get("zip", ""),
+                checkout.get("shipping_method", "standard"),
+            )
             order = {
                 "number": data["next_order"],
                 "placed": date.today().isoformat(),
@@ -420,6 +571,8 @@ class Store:
                 "tax_amount": float(priced.tax_amount),
                 "tax_note": priced.tax_note,
                 "grand_total": float(priced.grand_total),
+                "shipping_method": priced.shipping_method,
+                "shipping_fee": float(priced.shipping_fee),
                 "shipping_address": _pick(checkout.get("shipping_address"), ADDRESS_FIELDS),
                 "billing_address": _pick(billing, ADDRESS_FIELDS),
                 "payment_card": _pick(card, CARD_SUMMARY_KEYS),

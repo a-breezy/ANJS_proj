@@ -136,8 +136,13 @@ class HomePage(Page):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        # On a phone-width window the name doesn't fit beside both header buttons.
+
+        # On narrow windows, hide the long app name.
         self.brand.setVisible(self.width() >= BRAND_MIN_WIDTH)
+
+        # Determine the number of book columns from the Home page
+        # width, not the grid's potentially oversized layout.
+        self.grid.set_available_width(max(0, self.width() - 32))
 
     # --- public -----------------------------------------------------------
     def focus_search(self) -> None:

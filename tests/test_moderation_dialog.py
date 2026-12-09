@@ -178,6 +178,9 @@ class TestSuspendedAccountManagement(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.store = Store(Path(self.temp.name) / "store.json")
         self.session = Session(self.store)
+        self.store.add_user({"name": "SU Admin", "email": "admin@example.com", "role": "SU"})
+        from gui.data import User
+        self.session.sign_in(User("SU Admin", "admin@example.com", "SU"))
         self.dialog = SuperUserModerationDialog(self.session)
         self.addCleanup(self.dialog.close)
 
@@ -193,7 +196,14 @@ class TestSuspendedAccountManagement(unittest.TestCase):
 
     def entries(self):
         widget = self.dialog.susp_list
-        return [widget.item(i).text() for i in range(widget.count())]
+        return [widget.item(i).text().split(" — Balance:", 1)[0] for i in range(widget.count())]
+
+    def reactivate(self):
+        from unittest.mock import patch
+        self.dialog.deposit_input.setText("10.00")
+        # Avoid blocking modal message boxes during headless tests.
+        with patch("gui.review_dialog.QMessageBox.warning"), patch("gui.review_dialog.QMessageBox.information"):
+            self.dialog._deposit_selected()
 
     def test_empty_suspended_list(self):
         self.assertEqual(self.entries(), ["No suspended accounts."])
@@ -208,7 +218,7 @@ class TestSuspendedAccountManagement(unittest.TestCase):
     def test_reactivate_selected_customer(self):
         self.suspend_customer()
         self.dialog.susp_list.setCurrentRow(0)
-        self.dialog._unsuspend_selected()
+        self.reactivate()
         self.assertFalse(
             self.store.get_user("customer@example.com")["suspended"]
         )
@@ -218,12 +228,12 @@ class TestSuspendedAccountManagement(unittest.TestCase):
         self.suspend_customer()
         before = self.entries()
         self.dialog.susp_list.setCurrentRow(-1)
-        self.dialog._unsuspend_selected()
+        self.reactivate()
         self.assertEqual(self.entries(), before)
 
     def test_empty_placeholder_is_safe(self):
         self.dialog.susp_list.setCurrentRow(0)
-        self.dialog._unsuspend_selected()
+        self.reactivate()
         self.assertEqual(self.entries(), ["No suspended accounts."])
 
     def test_only_selected_customer_reactivated(self):
@@ -233,7 +243,7 @@ class TestSuspendedAccountManagement(unittest.TestCase):
             "first@example.com (Test Customer)"
         )
         self.dialog.susp_list.setCurrentRow(index)
-        self.dialog._unsuspend_selected()
+        self.reactivate()
         self.assertFalse(
             self.store.get_user("first@example.com")["suspended"]
         )

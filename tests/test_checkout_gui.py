@@ -41,6 +41,7 @@ class CheckoutGuiTests(unittest.TestCase):
         self.win.show()
         self.session = self.win.session
         self.session.sign_in(auth.register(self.store, "Jane Doe", EMAIL, "correct horse"))
+        self.store.update_user(EMAIL, lambda r: r.__setitem__("balance", 10000.0))
         self.cart = self.win.shell.cart
         self.details = self.cart.details
         self.confirm = self.cart.confirm

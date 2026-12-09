@@ -221,6 +221,8 @@ QLabel[role="muted"] { color: $muted; }
 QLabel[role="subtitle"] { color: $muted; font-size: 16px; }
 QLabel[role="caption"] { color: $muted; font-size: 15px; }
 QLabel[role="price"] { color: $price; font-weight: 700; font-size: 15px; }
+QLabel[role="voice_status"] { color: $muted; font-size: 13px; padding: 0 6px; }
+QLabel[role="voice_status"][error="true"] { color: $error; }
 QLabel[role="error"] { color: $error; font-size: 13px; }
 QLabel[role="brand"] { font-size: 18px; font-weight: 800; }
 QLabel[role="h1"] { font-size: 34px; font-weight: 800; }
@@ -259,6 +261,10 @@ QPushButton[variant="chip"]:checked { background: $chip_active; color: $on_chip_
 QPushButton[variant="segment"] { background: transparent; color: $muted; border-radius: 22px; }
 QPushButton[variant="segment"]:checked { background: $seg_active; color: $on_seg_active; }
 QPushButton[variant="cart"] { background: transparent; color: $outline; border: 1.5px solid $outline; border-radius: 17px; font-size: 13px; font-weight: 700; padding: 0 14px; }
+QPushButton[variant="mic"] { background: transparent; color: $outline; border: 1.5px solid $outline; padding: 0; }
+QPushButton[variant="mic"]:hover { background: $chip; }
+QPushButton[variant="mic"][state="recording"] { background: $error; border: 1.5px solid $error; }
+QPushButton[variant="mic"]:disabled { background: $chip; border: 1.5px solid $field_border; }
 QPushButton[variant="cart"]:hover { background: $chip; }
 QPushButton[variant="cart"]:disabled { background: $chip; color: $muted; border: 1.5px solid $field_border; }
 QPushButton[variant="small"] { background: transparent; color: $text; border: 1.5px solid $field_border; border-radius: 17px; font-size: 13px; padding: 0 14px; }

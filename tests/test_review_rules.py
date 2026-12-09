@@ -117,6 +117,10 @@ class WarningTests(UserReviewCase):
 
 
 class PromotionTests(UserReviewCase):
+    def setUp(self):
+        super().setUp()
+        self.store.update_user("ann@example.com", lambda r: r.__setitem__("balance", 10000.0))
+
     def order(self, n=1):
         for _ in range(n):
             self.store.add_order("ann@example.com", [REAL_BOOKS[0].id])

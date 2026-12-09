@@ -7,7 +7,7 @@ from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout
 
-from .auth import authenticate_face
+from .auth import AuthError, authenticate_face
 
 SCAN_SECONDS = int(os.environ.get("ANJS_FACE_SCAN_SECONDS", "25"))
 
@@ -104,6 +104,9 @@ class FaceScanWorker(QThread):
             if not self._stop.is_set():
                 self.status.emit("Scan timed out. Close this window and try again.")
 
+        except AuthError as error:
+            # Suspended account: show the actual message in the scan window.
+            self.status.emit(str(error))
         except Exception as error:
             # Keep the GUI open if camera/AI libraries fail.
             self.status.emit(f"Face scan failed: {error}")

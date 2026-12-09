@@ -138,6 +138,8 @@ class AccountPage(Page):
         row.addStretch()
         col.addLayout(row)
         col.addSpacing(8)
+        self.balance_label = make_label("", "field")
+        col.addWidget(self.balance_label)
         col.addWidget(make_label("Appearance", "field"))
         col.addWidget(ThemeSwitch())
         self.su_btn = make_button("SU tools: orders, taboo words, accounts", "primary", height=46)
@@ -221,6 +223,17 @@ class AccountPage(Page):
         self.card_section.finish()
         col.addWidget(self.card_section)
 
+        # Deposit funds (RC/VC only, requires saved card)
+        self.deposit_section = _Section(
+            "Add funds",
+            "Load money into your account balance using your saved card.",
+        )
+        self.deposit_amount = self.deposit_section.field("Deposit amount ($)", _line("25.00", max_length=10))
+        self.deposit_btn = make_button("Deposit funds", "primary", height=44)
+        self.deposit_btn.clicked.connect(self._deposit_funds)
+        self.deposit_section.finish(self.deposit_btn)
+        col.addWidget(self.deposit_section)
+
         # Face ID
         self.face_section = _Section("Face ID", "Use your camera to sign in. Your face scans are stored on this computer.")
         self.face_status = make_label("Not set up", "muted")
@@ -241,6 +254,7 @@ class AccountPage(Page):
         col.addStretch()
 
         session.user_changed.connect(self.refresh)
+        session.orders_changed.connect(self.refresh)
         self.refresh()
 
     # --- helpers ----------------------------------------------------------
@@ -269,14 +283,24 @@ class AccountPage(Page):
         self.avatar.set_initial(user.initial if user else "?")
         self.name.setText(user.name if user else "")
         self.email.setText(user.email if user else "")
+        record = self.session.store.get_user(user.email) if user else None
+        customer = bool(record and record.get("role", "RC") in ("RC", "VC"))
+        self.balance_label.setVisible(customer)
+        if customer:
+            self.balance_label.setText(f"Account balance: ${float(record.get('balance', 0.0)):.2f}")
+        else:
+            self.balance_label.setText("")
         self.su_btn.setVisible(bool(user and user.is_admin))
         member = self._member is not None
         for widget in (self.prefs_btn, self.email_section, self.password_section, self.shipping, self.billing, self.card_section):
             widget.setVisible(member)
+        self.deposit_section.setVisible(customer)
         for field in (self.new_email, self.email_password, self.current_pw, self.new_pw, self.confirm_pw,
-                      self.card_name, self.card_number, self.card_month, self.card_year, self.card_cvv):
+                      self.card_name, self.card_number, self.card_month, self.card_year, self.card_cvv,
+                      self.deposit_amount):
             field.clear()
-        for section in (self.email_section, self.password_section, self.shipping, self.billing, self.card_section):
+        for section in (self.email_section, self.password_section, self.shipping, self.billing,
+                        self.card_section, self.deposit_section):
             section.status.hide()
         profile = self._profile()
         self.shipping.show_address(profile["shipping_address"])
@@ -287,6 +311,7 @@ class AccountPage(Page):
         self.same_as_shipping.blockSignals(False)
         self._same_toggled(self.same_as_shipping.isChecked())
         self._show_card(profile["payment_card"])
+        self._sync_deposit_state(profile["payment_card"])
         self.prefs_panel.load()
 
         self.face_section.setVisible(member)
@@ -353,7 +378,7 @@ class AccountPage(Page):
         values = self.shipping.values() if same else self.billing.values()
         self._save_address(self.billing, "billing_address", values, "Billing address saved.")
 
-    # --- saved card -------------------------------------------------------
+    # --- saved card & deposits --------------------------------------------
     def _show_card(self, card: dict | None) -> None:
         self.card_label.setText(billing.card_label(card) if card else "")
         self.card_label.setVisible(bool(card))
@@ -362,6 +387,13 @@ class AccountPage(Page):
 
     def _show_card_form(self, visible: bool) -> None:
         self.card_form.setVisible(visible)
+
+    def _sync_deposit_state(self, card: dict | None) -> None:
+        has_card = bool(card)
+        self.deposit_amount.setEnabled(has_card)
+        self.deposit_btn.setEnabled(has_card)
+        if not has_card:
+            self.deposit_section.status.hide()
 
     def _save_card(self) -> None:
         user = self._member
@@ -378,6 +410,7 @@ class AccountPage(Page):
         for field in (self.card_name, self.card_number, self.card_cvv, self.card_month, self.card_year):
             field.clear()
         self._show_card(summary)
+        self._sync_deposit_state(summary)
         self.card_section.ok("Card saved.")
 
     def _remove_card(self) -> None:
@@ -386,7 +419,20 @@ class AccountPage(Page):
             return
         self.session.store.update_profile(user.email, payment_card=None)
         self._show_card(None)
+        self._sync_deposit_state(None)
         self.card_section.ok("Card removed.")
+
+    def _deposit_funds(self) -> None:
+        user = self._member
+        if user is None:
+            return
+        try:
+            new_balance = self.session.store.deposit_funds(user.email, self.deposit_amount.text().strip())
+        except (ValueError, PermissionError) as exc:
+            return self.deposit_section.fail(str(exc))
+        self.deposit_amount.clear()
+        self.balance_label.setText(f"Account balance: ${new_balance:.2f}")
+        self.deposit_section.ok(f"Funds added. New balance: ${new_balance:.2f}")
 
     # --- Face ID ----------------------------------------------------------
     def _confirm_password(self, email: str) -> bool:
