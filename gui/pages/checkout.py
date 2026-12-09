@@ -135,6 +135,8 @@ class CheckoutDetailsPage(QWidget):
         col.addWidget(self.billing_error)
 
         col.addWidget(make_label("Payment", "h3"))
+        self.balance_payment_label = make_label("", "muted", wrap=True)
+        col.addWidget(self.balance_payment_label)
         self.use_saved = QRadioButton()
         self.use_entered = QRadioButton()
         self.use_new = QRadioButton("Use a new card")
@@ -184,7 +186,7 @@ class CheckoutDetailsPage(QWidget):
         col.addStretch()
         self.reset()
 
-    # --- state ---------------------------------------------------------------
+# --- state ---------------------------------------------------------------
     def reset(self) -> None:
         """Start clean and prefill from the signed-in user's saved profile."""
         self._entered_card = None
@@ -211,6 +213,13 @@ class CheckoutDetailsPage(QWidget):
         user = self.session.user
         return user is None or user.is_visitor
 
+    def _member_balance(self) -> float:
+        user = self.session.user
+        if user is None or user.is_visitor:
+            return 0.0
+        record = self.session.store.get_user(user.email)
+        return float(record.get("balance", 0.0)) if record else 0.0
+
     def _profile(self) -> dict:
         empty = {"shipping_address": None, "billing_address": None, "payment_card": None}
         user = self.session.user
@@ -226,6 +235,21 @@ class CheckoutDetailsPage(QWidget):
 
     def _refresh_card_options(self, saved: dict | None) -> None:
         self._saved_card = saved
+        if not self.is_guest:
+            balance = self._member_balance()
+            self.balance_payment_label.setText(
+                f"Account balance: ${balance:.2f} (Purchases are deducted from your balance. "
+                "Orders above your balance incur a $1.00 fine and suspend your account.)"
+            )
+            self.balance_payment_label.setVisible(True)
+            for button in (self.use_saved, self.use_entered, self.use_new):
+                button.setVisible(False)
+            self.card_form.setVisible(False)
+            self.save_card.setVisible(False)
+            self.save_card.setChecked(False)
+            return
+
+        self.balance_payment_label.setVisible(False)
         self.use_saved.setText(f"Use saved card ({billing.card_label(saved)})" if saved else "")
         self.use_saved.setVisible(bool(saved))
         entered = self._entered_card
@@ -237,6 +261,11 @@ class CheckoutDetailsPage(QWidget):
         self._sync_card_form()
 
     def _sync_card_form(self, *_args) -> None:
+        if not self.is_guest:
+            self.card_form.setVisible(False)
+            self.save_card.setVisible(False)
+            self.save_card.setChecked(False)
+            return
         new = self.use_new.isChecked()
         self.card_form.setVisible(new)
         self.save_card.setVisible(new and not self.is_guest)
@@ -247,6 +276,10 @@ class CheckoutDetailsPage(QWidget):
         for edit in (self.card_name, self.card_number, self.exp_month, self.exp_year, self.cvv):
             edit.clear()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._refresh_card_options(self._profile()["payment_card"])
+    
     def hideEvent(self, event) -> None:
         self.clear_card_inputs()  # never leave a card number sitting in a hidden form
         super().hideEvent(event)
@@ -260,7 +293,7 @@ class CheckoutDetailsPage(QWidget):
         """Validate every section and show inline errors.
 
         Returns {"shipping_address", "billing_address", "payment_card" (safe
-        summary), "save_addresses", "save_card"} or None if something is invalid."""
+        summary or None for member balance), "save_addresses", "save_card"} or None if invalid."""
         ok = True
         shipping = billing_address = card = None
         email = None
@@ -287,21 +320,27 @@ class CheckoutDetailsPage(QWidget):
             except billing.BillingError as exc:
                 _set_error(self.billing_error, f"Billing address: {exc}")
                 ok = False
-        new_card = self.use_new.isChecked()
-        try:
-            if self.use_saved.isChecked() and self._saved_card:
-                card = dict(self._saved_card)
-            elif self.use_entered.isChecked() and self._entered_card:
-                card = dict(self._entered_card)
-            else:
-                card = billing.clean_card(
-                    self.card_name.text(), self.card_number.text(),
-                    self.exp_month.text(), self.exp_year.text(), self.cvv.text(),
-                )
+
+        new_card = self.is_guest and self.use_new.isChecked()
+        if self.is_guest:
+            try:
+                if self.use_saved.isChecked() and self._saved_card:
+                    card = dict(self._saved_card)
+                elif self.use_entered.isChecked() and self._entered_card:
+                    card = dict(self._entered_card)
+                else:
+                    card = billing.clean_card(
+                        self.card_name.text(), self.card_number.text(),
+                        self.exp_month.text(), self.exp_year.text(), self.cvv.text(),
+                    )
+                _set_error(self.card_error, "")
+            except billing.BillingError as exc:
+                _set_error(self.card_error, f"Payment: {exc}")
+                ok = False
+        else:
+            card = None
             _set_error(self.card_error, "")
-        except billing.BillingError as exc:
-            _set_error(self.card_error, f"Payment: {exc}")
-            ok = False
+
         if not ok:
             return None
         details = {
@@ -310,9 +349,7 @@ class CheckoutDetailsPage(QWidget):
             "payment_card": card,
             "shipping_method": self.shipping_method.currentData(),
             "save_addresses": not self.is_guest and self.save_addresses.isChecked(),
-            "save_card": not self.is_guest
-            and ((new_card and self.save_card.isChecked())
-                 or (self.use_entered.isChecked() and self._save_entered)),
+            "save_card": False,
         }
         if self.is_guest:
             details["contact_email"] = email
@@ -447,7 +484,22 @@ class CheckoutConfirmPage(QWidget):
         self.receipt.addWidget(make_label("Bill to", "h3"))
         self.receipt.addWidget(make_label(billing.format_address(details["billing_address"]), "muted", wrap=True))
         self.receipt.addWidget(make_label("Payment", "h3"))
-        self.receipt.addWidget(make_label(billing.card_label(details["payment_card"]), "muted"))
+        if details.get("payment_card"):
+            self.receipt.addWidget(make_label(billing.card_label(details["payment_card"]), "muted"))
+        else:
+            user = self.session.user
+            record = self.session.store.get_user(user.email) if user and not user.is_visitor else None
+            balance = float(record.get("balance", 0.0)) if record else 0.0
+            self.receipt.addWidget(make_label(f"Account balance (${balance:.2f} available)", "muted"))
+            if round(float(q.grand_total), 2) > round(balance, 2):
+                warn = make_label(
+                    "Warning: This total exceeds your account balance. A $1.00 overdraft fine "
+                    "will be applied and your account will be suspended until a Super-User reactivates it.",
+                    "caption",
+                    wrap=True,
+                )
+                warn.setStyleSheet("color: #d64545;")
+                self.receipt.addWidget(warn)
 
     def _place(self) -> None:
         if self._details is None or self._quote is None or self.placed:
