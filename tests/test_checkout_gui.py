@@ -87,7 +87,7 @@ class CheckoutGuiTests(unittest.TestCase):
         self.details.continue_btn.click()
         self.assertEqual(self.cart.step, "details")
         self.assertFalse(self.details.shipping_error.isHidden())
-        self.assertFalse(self.details.card_error.isHidden())
+        self.assertTrue(self.details.card_error.isHidden())
         self.assertIn("full name", self.details.shipping_error.text())
         self.fill_address(self.details.shipping)
         self.details.same_as_shipping.setChecked(False)
@@ -98,7 +98,7 @@ class CheckoutGuiTests(unittest.TestCase):
         self.assertEqual(self.cart.step, "details")
         self.assertTrue(self.details.shipping_error.isHidden())
         self.assertIn("ZIP", self.details.billing_error.text())
-        self.assertIn("security code", self.details.card_error.text())
+        self.assertTrue(self.details.card_error.isHidden())
 
     def test_confirmation_shows_items_tax_and_total(self):
         self.to_confirmation()
@@ -111,7 +111,7 @@ class CheckoutGuiTests(unittest.TestCase):
         self.assertIn("Sales tax (8.875%)", shown)
         self.assertIn("$7.01", shown)
         self.assertIn("$86.00", shown)  # grand total
-        self.assertTrue(any("Visa •••• 4242" in t for t in shown))
+        self.assertTrue(any("balance" in t.lower() for t in shown))
         self.assertTrue(any("1 Main St" in t for t in shown))
         self.assertFalse(any("not taxable" in t for t in shown))
 
@@ -192,21 +192,24 @@ class CheckoutGuiTests(unittest.TestCase):
         self.assertEqual(self.details.card_number.text(), "")
         self.assertEqual(self.details.cvv.text(), "")
 
-    def test_card_number_and_cvv_not_kept_after_continue(self):
+    def test_member_checkout_deducts_account_balance(self):
         self.to_confirmation()
-        self.assertEqual(self.details.card_number.text(), "")
-        self.assertEqual(self.details.cvv.text(), "")
+        total = self.confirm._quote.grand_total
+        before = self.store.get_user(EMAIL)["balance"]
+
         self.confirm.back_btn.click()
         self.assertEqual(self.cart.step, "details")
-        self.assertTrue(self.details.use_entered.isChecked())
-        self.details.continue_btn.click()  # re-use the entered card without retyping
+        self.assertTrue(self.details.card_form.isHidden())
+        self.assertFalse(self.details.balance_payment_label.isHidden())
+
+        self.details.continue_btn.click()
         self.assertEqual(self.cart.step, "confirm")
         self.confirm.place_btn.click()
-        text = self.path.read_text(encoding="utf-8")
-        self.assertNotIn("4242424242424242", text)
-        order = self.session.orders[0]
-        self.assertNotIn("number", order.payment_card)
-        self.assertEqual(order.payment_card["last4"], "4242")
+
+        after = self.store.get_user(EMAIL)["balance"]
+        self.assertAlmostEqual(after, before - float(total), places=2)
+        self.assertEqual(len(self.store.orders_for(EMAIL)), 1)
+        self.assertFalse(self.session.orders[0].payment_card)
 
     def test_saved_profile_prefills(self):
         card = billing.clean_card("Jane Doe", "4242424242424242", 12, 2099, "123")
@@ -217,15 +220,15 @@ class CheckoutGuiTests(unittest.TestCase):
         self.assertEqual(self.details.shipping.line1.text(), "1 Main St")
         self.assertFalse(self.details.same_as_shipping.isChecked())
         self.assertEqual(self.details.billing.line1.text(), "9 Billing Rd")
-        self.assertFalse(self.details.use_saved.isHidden())
-        self.assertIn("Visa •••• 4242", self.details.use_saved.text())
-        self.assertTrue(self.details.use_saved.isChecked())
+        self.assertTrue(self.details.use_saved.isHidden())
+        self.assertFalse(self.details.balance_payment_label.isHidden())
+        self.assertIn("$10000.00", self.details.balance_payment_label.text())
         self.assertTrue(self.details.card_form.isHidden())
         self.details.continue_btn.click()  # saved card: nothing to re-enter
         self.assertEqual(self.cart.step, "confirm")
         self.assertTrue(any("9 Billing Rd" in t for t in texts(self.confirm)))
 
-    def test_save_addresses_and_card_stores_only_summary(self):
+    def test_member_checkout_saves_addresses_without_card(self):
         self.start()
         self.fill_address(self.details.shipping)
         self.fill_card()
@@ -238,10 +241,7 @@ class CheckoutGuiTests(unittest.TestCase):
         profile = self.store.get_profile(EMAIL)
         self.assertEqual(profile["shipping_address"], NYC)
         self.assertEqual(profile["billing_address"], NYC)
-        self.assertEqual(
-            profile["payment_card"],
-            {"cardholder": "Jane Doe", "brand": "Visa", "last4": "4242", "exp_month": 12, "exp_year": 2099},
-        )
+        self.assertIsNone(profile["payment_card"])
         text = self.path.read_text(encoding="utf-8")
         self.assertNotIn("4242424242424242", text)
         self.assertNotIn('"cvv"', text)
@@ -318,6 +318,36 @@ class GuestCheckoutGuiTests(unittest.TestCase):
         self.assertEqual(self.store._data["orders"], {})
         confirm.orders_btn.click()
         self.assertEqual(self.shell.current_tab(), "home")
+
+    def test_guest_card_number_and_cvv_not_retained(self):
+        self.session.add_to_cart(SAMPLE_BOOKS[0])
+        self.shell.show_tab("cart")
+        self.cart.checkout.click()
+
+        d = self.cart.details
+        d.email.setText("jane@example.com")
+        d.shipping.set_address(NYC)
+        d.use_new.setChecked(True)
+        d.card_name.setText("Jane Doe")
+        d.card_number.setText(CARD_NUMBER)
+        d.exp_month.setText("12")
+        d.exp_year.setText("2099")
+        d.cvv.setText("123")
+
+        d.continue_btn.click()
+        self.assertEqual(self.cart.step, "confirm")
+        self.assertEqual(d.card_number.text(), "")
+        self.assertEqual(d.cvv.text(), "")
+
+        self.cart.confirm.place_btn.click()
+        self.assertTrue(self.cart.confirm.placed)
+        self.assertEqual(len(self.store._data["guest_orders"]), 1)
+
+        text = (Path(self._tmp.name) / "store.json").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn(CARD_NUMBER, text)
+        self.assertNotIn('"cvv"', text)
 
     def test_guest_details_validate_addresses_and_card(self):
         self.session.add_to_cart(SAMPLE_BOOKS[0])
